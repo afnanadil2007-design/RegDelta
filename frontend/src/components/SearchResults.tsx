@@ -51,11 +51,13 @@ function HitEntry({
   rank,
   terms,
   scoreLabel,
+  exact,
 }: {
   hit: SearchHit;
   rank: number;
   terms: string[];
   scoreLabel: string;
+  exact: boolean;
 }) {
   const [whole, setWhole] = useState(false);
   const { segments } = segmentText(hit.text, hit.char_start, termSpans(hit.text, terms, hit.char_start));
@@ -70,7 +72,10 @@ function HitEntry({
       <span className="guide-words pt-1 text-right text-ink-soft">{rank}</span>
       <article className="flex min-w-0 flex-col gap-2">
         <header className="flex flex-col gap-0.5">
-          <Link to={`/circulars/${hit.circular_id}`} className="font-semibold text-ink break-words">
+          <Link
+            to={`/circulars/${hit.circular_id}?evidence=${hit.char_start}:${hit.char_end}`}
+            className="font-semibold text-ink break-words"
+          >
             <Ident value={hit.circular_number} />
           </Link>
           <p className="text-sm text-ink-soft">
@@ -94,7 +99,8 @@ function HitEntry({
           </div>
         ) : null}
         <p className="text-xs text-ink-soft">
-          {scoreLabel} {hit.score.toFixed(3)}
+          {scoreLabel}
+          {exact ? "" : ` ${hit.score.toFixed(3)}`}
           {ranks.length ? ` · ${ranks.join(", ")}` : ""}
         </p>
       </article>
@@ -119,6 +125,13 @@ export function SearchResults({
         {result.refused ? "Refused" : `${plural(result.hits.length, "passage")}`} · {MODE[result.mode].label}{" "}
         · answered in {formatDuration(result.elapsed_ms)} on the server
       </p>
+      {result.hits.length > 0 &&
+        result.mode !== "hybrid_rerank" &&
+        result.score_kind !== "exact_circular_number" && (
+          <p className="text-sm text-ink-soft">
+            Candidate passages. Check the source for relevance and applicability.
+          </p>
+        )}
       {excluded.length > 0 ? (
         <Notice
           tone="info"
@@ -160,6 +173,7 @@ export function SearchResults({
               rank={index + 1}
               terms={terms}
               scoreLabel={SCORE[result.score_kind]}
+              exact={result.score_kind === "exact_circular_number"}
             />
           ))}
         </ol>

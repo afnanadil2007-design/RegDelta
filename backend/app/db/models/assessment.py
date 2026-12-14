@@ -58,6 +58,8 @@ class Assessment(Base):
     )
     error_reason: Mapped[str | None] = mapped_column(Text)
     memo: Mapped[str | None] = mapped_column(Text)
+    analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    cancel_requested: Mapped[bool] = mapped_column(default=False, server_default="false")
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     # Estimated list-price cost of the calls whose model has a known price.
     total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
@@ -110,6 +112,30 @@ class Finding(Base):
         default=AnalystDecision.PENDING,
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WorkspaceState(Base):
+    __tablename__ = "workspace_state"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class ReportRevision(Base):
+    __tablename__ = "report_revisions"
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "digest", name="uq_report_assessment_digest"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid.uuid4)
+    assessment_id: Mapped[int] = mapped_column(
+        ForeignKey("assessments.id", ondelete="CASCADE"), index=True
+    )
+    digest: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

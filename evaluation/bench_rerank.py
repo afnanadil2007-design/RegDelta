@@ -112,7 +112,10 @@ async def bench(label: str) -> int:
         from app.repositories.search import SearchFilters
 
         await retrieve(
-            session, WARM_UP_QUERY, mode=RetrievalMode.HYBRID_RERANK, filters=SearchFilters()
+            session,
+            WARM_UP_QUERY,
+            mode=RetrievalMode.HYBRID_RERANK,
+            filters=SearchFilters(include_out_of_force=True),
         )
         timings["first_rerank_after_load_s"] = round(time.perf_counter() - started, 2)
 

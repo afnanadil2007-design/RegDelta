@@ -9,6 +9,16 @@
 # Make does not read .env. Docker Compose and the Python and Vite settings do,
 # each with the same order: the process environment, then .env, then defaults.
 .DEFAULT_GOAL := help
+.PHONY: demo demo-status demo-stop
+
+demo: ## Start the persistent local sample workspace
+	./scripts/demo start
+
+demo-status: ## Check the local demo and its API proxy
+	./scripts/demo status
+
+demo-stop: ## Stop only the local demo processes and database container
+	./scripts/demo stop
 .PHONY: help setup up down stack-check stack-up venv install db migrate seed \
 	corpus ingest graph embed obligations dev-api dev-web test test-backend test-frontend \
 	lint typecheck fmt check eval eval-retrieval eval-fast eval-suites eval-gate gold labels \
@@ -111,10 +121,8 @@ fmt: ## Format Python
 
 check: lint typecheck test ## The fast gates CI runs
 
-eval: ## Four-mode retrieval evaluation on the fixed sample (slow: reranking is ~40 s/query on CPU)
-	$(PY) -m evaluation.run_eval --persist
-	$(PY) -m evaluation.report
-	$(PY) -m evaluation.run_suites
+eval: ## Run the fixed retrieval sample locally in a dedicated synthetic database
+	./scripts/demo eval sample evaluation
 
 eval-retrieval: ## Four-mode retrieval evaluation on the fixed sample only
 	$(PY) -m evaluation.run_eval --persist

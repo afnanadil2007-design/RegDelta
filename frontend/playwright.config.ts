@@ -15,6 +15,9 @@ const apiPort = Number(process.env.REGDELTA_E2E_API_PORT ?? 8020);
 const webPort = Number(process.env.REGDELTA_E2E_WEB_PORT ?? 4180);
 const python = process.env.REGDELTA_PYTHON ?? "python";
 const database = process.env.REGDELTA_E2E_DB ?? "regdelta_e2e";
+const webkit = process.env.REGDELTA_BROWSER === "webkit";
+const browser = webkit ? devices["Desktop Safari"] : devices["Desktop Chrome"];
+const channel = !webkit ? process.env.REGDELTA_BROWSER_CHANNEL : undefined;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -27,10 +30,13 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
-  snapshotPathTemplate: "{testDir}/__screenshots__/{testFilePath}/{arg}{ext}",
+  snapshotPathTemplate: webkit
+    ? "{testDir}/__screenshots__/{testFilePath}/webkit/{arg}{ext}"
+    : "{testDir}/__screenshots__/{testFilePath}/{arg}{ext}",
   use: {
     baseURL: process.env.REGDELTA_WEB_URL ?? `http://127.0.0.1:${webPort}`,
-    ...devices["Desktop Chrome"],
+    ...browser,
+    ...(channel ? { channel } : {}),
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 1,
     locale: "en-GB",
@@ -54,6 +60,7 @@ export default defineConfig({
           reuseExistingServer: !process.env.CI,
           env: {
             POSTGRES_DB: database,
+            CORS_ORIGINS: `http://127.0.0.1:${webPort}`,
             LLM_PROVIDER: "deterministic",
             WARM_MODELS_ON_STARTUP: "true",
             HF_HUB_OFFLINE: process.env.HF_HUB_OFFLINE ?? "0",

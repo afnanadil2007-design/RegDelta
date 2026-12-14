@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { endpoints, type CircularQuery } from "@/api/endpoints";
-import type { AnalystDecision, AssessmentDetail, Finding, SearchRequest } from "@/types/api";
+import type { AssessmentDetail, Finding, ReviewInput, SearchRequest } from "@/types/api";
 
 // Corpus data changes only on re-ingest, so it can be cached generously.
 const CORPUS_STALE = 5 * 60_000;
@@ -13,6 +13,10 @@ export function useHealth() {
     staleTime: 30_000,
     refetchInterval: 60_000,
   });
+}
+
+export function useWorkspace() {
+  return useQuery({ queryKey: ["workspace"], queryFn: endpoints.workspace, staleTime: 15_000 });
 }
 
 export function useCirculars(params: CircularQuery) {
@@ -48,14 +52,18 @@ export function useCircularsById(ids: number[]) {
   });
 }
 
-export function usePolicyPacks() {
-  return useQuery({ queryKey: ["policy-packs"], queryFn: endpoints.policyPacks, staleTime: CORPUS_STALE });
+export function usePolicyPacks(options?: { applicable: boolean; as_of?: string }) {
+  return useQuery({
+    queryKey: options ? ["policy-packs", options] : ["policy-packs"],
+    queryFn: () => endpoints.policyPacks(false, options),
+    staleTime: CORPUS_STALE,
+  });
 }
 
-export function usePolicyClauses(packId: number | null) {
+export function usePolicyClauses(packId: number | null, number?: string) {
   return useQuery({
-    queryKey: ["policy-clauses", packId],
-    queryFn: () => endpoints.policyClauses(packId as number),
+    queryKey: ["policy-clauses", packId, number],
+    queryFn: () => endpoints.policyClauses(packId as number, number),
     enabled: packId !== null,
     staleTime: CORPUS_STALE,
   });
@@ -121,16 +129,32 @@ export function useStartAssessment() {
 export function useSetDecision(runId: string | null) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ findingId, decision }: { findingId: number; decision: AnalystDecision }) =>
-      endpoints.setDecision(findingId, decision),
+    mutationFn: ({ findingId, ...review }: { findingId: number } & ReviewInput) =>
+      endpoints.setDecision(findingId, review),
+    // A refused save, or a lost response, may leave the screen behind the database.
+    onError: async () => {
+      await client.invalidateQueries({ queryKey: ["assessment", runId] });
+    },
     onSuccess: (saved: Finding) => {
       client.setQueryData<AssessmentDetail>(["assessment", runId], (current) =>
         current
-          ? { ...current, findings: current.findings.map((f) => (f.id === saved.id ? saved : f)) }
+          ? {
+              ...current,
+              findings: current.findings.map((finding) =>
+                finding.id === saved.id
+                  ? {
+                      ...saved,
+                      additional_policy_evidence: finding.additional_policy_evidence,
+                      prior_regulatory_evidence: finding.prior_regulatory_evidence,
+                    }
+                  : finding,
+              ),
+            }
           : current,
       );
       void client.invalidateQueries({ queryKey: ["assessment", runId] });
       void client.invalidateQueries({ queryKey: ["assessments"] });
+      void client.invalidateQueries({ queryKey: ["report-revisions", runId] });
     },
   });
 }

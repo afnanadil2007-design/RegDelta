@@ -2,8 +2,8 @@ import { Link } from "react-router-dom";
 
 import { Ident, ImpactTag } from "@/components/lexicon";
 import { Table, Td, Th } from "@/components/ui/table";
-import { formatDateTime } from "@/lib/format";
-import { IMPACT_ORDER, providerLabel, RUN_STATUS } from "@/lib/labels";
+import { formatDateTime, plural } from "@/lib/format";
+import { IMPACT_ORDER, methodLabel, RUN_STATUS } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import type { AssessmentSummary } from "@/types/api";
 
@@ -27,9 +27,14 @@ function StatusText({ run }: { run: AssessmentSummary }) {
     run.status === "FAILED" ? "text-error" : run.status === "CAPPED" ? "text-impact-modified" : "text-ink";
   return (
     <span className={cn("font-semibold", tone)}>
-      {RUN_STATUS[run.status].label}
+      {run.cancel_requested && run.status === "FAILED" ? "Canceled" : RUN_STATUS[run.status].label}
       {run.failed_tasks > 0 ? (
         <span className="block text-xs font-normal text-ink-soft">{run.failed_tasks} not assessed</span>
+      ) : null}
+      {run.counts.quote_failed > 0 ? (
+        <span className="block text-xs font-normal text-ink-soft">
+          {plural(run.counts.quote_failed, "quote")} not located
+        </span>
       ) : null}
     </span>
   );
@@ -49,7 +54,6 @@ export function AssessmentList({ runs, label }: { runs: AssessmentSummary[]; lab
             <Th>Circular</Th>
             <Th>Status</Th>
             <Th>Findings</Th>
-            <Th align="right">Quotes located</Th>
             <Th align="right">Decided</Th>
             <Th>Started</Th>
           </tr>
@@ -62,8 +66,9 @@ export function AssessmentList({ runs, label }: { runs: AssessmentSummary[]; lab
                   {run.circular_title ?? "Untitled circular"}
                 </Link>
                 <span className="block text-sm text-ink-soft break-words">
-                  <Ident value={run.circular_number} /> · {run.policy_pack_name ?? "Unknown manual"} ·{" "}
-                  {providerLabel(run.provider)}
+                  <Ident value={run.circular_number} /> · {run.policy_pack_name ?? "Unknown manual"}
+                  {run.policy_pack_version ? ` (version ${run.policy_pack_version})` : ""} ·{" "}
+                  {methodLabel(run.provider, run.attempted_providers)}
                 </span>
               </Td>
               <Td>
@@ -71,9 +76,6 @@ export function AssessmentList({ runs, label }: { runs: AssessmentSummary[]; lab
               </Td>
               <Td>
                 <ImpactCounts run={run} />
-              </Td>
-              <Td align="right">
-                {run.counts.quote_verified} of {run.counts.total}
               </Td>
               <Td align="right">{decided(run)}</Td>
               <Td className="whitespace-nowrap text-sm text-ink-soft">{formatDateTime(run.created_at)}</Td>
@@ -88,7 +90,8 @@ export function AssessmentList({ runs, label }: { runs: AssessmentSummary[]; lab
               {run.circular_title ?? "Untitled circular"}
             </Link>
             <span className="text-sm text-ink-soft break-words">
-              <Ident value={run.circular_number} />
+              <Ident value={run.circular_number} /> · {run.policy_pack_name ?? "Unknown manual"} ·{" "}
+              {methodLabel(run.provider, run.attempted_providers)}
             </span>
             <ImpactCounts run={run} />
             <span className="flex flex-wrap gap-x-4 text-sm">

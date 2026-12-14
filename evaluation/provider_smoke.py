@@ -135,11 +135,11 @@ def refusal() -> str | None:
         return str(exc)
     if settings.llm_provider == "deterministic":
         return "LLM_PROVIDER is deterministic; set groq or anthropic for a real-provider run"
-    ready, reason = settings.provider_readiness()
-    if not ready:
-        return reason
     off = [n for n, v in LIMITS.items() if getattr(settings, n.lower()) != int(v)]
-    return f"the smoke limits are not in effect: {', '.join(off)}" if off else None
+    if off:
+        return f"the smoke limits are not in effect: {', '.join(off)}"
+    ready, reason = settings.provider_readiness()
+    return None if ready else reason
 
 
 def preflight(url: URL, max_calls: int) -> Fixture | str:
@@ -461,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"assessing {fixture.circular_number} ({len(fixture.obligation_ids)} obligations)")
     # TestClient runs the background assessment before the POST returns; as a
     # context manager it also runs the app's start-up and shutdown.
-    with finished_calls() as calls, TestClient(create_app()) as client:
+    with finished_calls() as calls, TestClient(create_app(), base_url="http://127.0.0.1") as client:
         outcome = run(client, fixture, settings, calls)
     if outcome.name == "PASSED" and args.export:
         exported = export_run(outcome.summary["run_id"])

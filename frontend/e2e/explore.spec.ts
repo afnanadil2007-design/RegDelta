@@ -35,6 +35,7 @@ test.describe("search", () => {
     await page
       .getByRole("searchbox", { name: "Search the circulars" })
       .fill("What is the capital of France?");
+    await page.getByText("Advanced search", { exact: true }).click();
     await page.getByRole("radio", { name: "Hybrid + rerank" }).check({ force: true });
     await page.getByRole("button", { name: "Search", exact: true }).click();
     // A cancel button and a running clock while the cross-encoder works.
@@ -53,15 +54,28 @@ test.describe("point in time", () => {
 
     await page.goto(`/point-in-time?circular=${id}&as_of=${dayBefore(effective)}`);
     const timeline = page.getByRole("region", { name: "Timeline" });
-    await expect(timeline.getByText(/In force on/).first()).toBeVisible();
+    const selected = timeline.getByRole("listitem").filter({ hasText: "(selected circular)" });
+    await expect(selected.getByText(/Eligible as evidence on/)).toBeVisible();
     await expect(timeline.getByText("Chosen date")).toBeVisible();
 
     await page.goto(`/point-in-time?circular=${id}&as_of=${effective}`);
     await expect(
       page
         .getByRole("region", { name: "Timeline" })
-        .getByText(/Out of force on/)
-        .first(),
+        .getByRole("listitem")
+        .filter({ hasText: "(selected circular)" })
+        .getByText(/Out of force on/),
+    ).toBeVisible();
+
+    const nextDay = new Date(`${effective}T00:00:00Z`);
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    await page.goto(`/point-in-time?circular=${id}&as_of=${nextDay.toISOString().slice(0, 10)}`);
+    await expect(
+      page
+        .getByRole("region", { name: "Timeline" })
+        .getByRole("listitem")
+        .filter({ hasText: "(selected circular)" })
+        .getByText(/Out of force on/),
     ).toBeVisible();
   });
 

@@ -100,7 +100,7 @@ least once every financial year.
     ],
 )
 
-# The circular FIXTURE_MARGIN supersedes, so the graph can resolve that edge.
+# Earlier source named in FIXTURE_MARGIN's partial supersession.
 FIXTURE_MARGIN_2020 = FixtureCircular(
     circular_number="SEBI/HO/MIRSD/CIR/P/2020/99",
     title="Margin reporting timelines",

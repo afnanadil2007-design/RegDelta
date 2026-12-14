@@ -123,21 +123,22 @@ async def ingest_pdf(
     """Ingest one PDF. Returns None when it was already ingested (by checksum).
 
     Raises IngestConflict when the circular number is already stored from a
-    different file: a re-issued or corrected PDF must be replaced deliberately.
+    different file. Review a re-issued or corrected PDF in the document library.
     """
     settings = settings or get_settings()
     circulars = CircularRepository(session)
 
     checksum = checksum_file(pdf_path)
+    await circulars.lock_corpus_writes()
     if await circulars.get_by_checksum(checksum) is not None:
         log.info("ingest.skip_duplicate", extra={"pdf": str(pdf_path)})
         return None
-    existing = await circulars.get_by_number(meta.circular_number)
+    existing = await circulars.get_by_number(meta.circular_number, include_history=True)
     if existing is not None:
         raise IngestConflict(
             f"{meta.circular_number} is already ingested from a different file "
             f"(stored checksum {(existing.checksum or 'unknown')[:12]}…, this file "
-            f"{checksum[:12]}…). Remove the stored circular to replace it."
+            f"{checksum[:12]}…). Use the document library to publish a reviewed revision."
         )
 
     page_inputs, vision_used = build_pages(pdf_path, settings, gateway)

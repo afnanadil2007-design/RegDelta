@@ -9,12 +9,14 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from sqlalchemy import Select, func, select, text
+from sqlalchemy import Select, exists, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.corpus import Chunk, Circular, Paragraph
+from app.db.models.documents import LibraryDocument, archived_circular, inactive_circular_revision
 from app.db.models.enums import ExtractionMethod
+from app.repositories.temporal import regulatory_today
 
 
 class CircularRepository:
@@ -29,9 +31,31 @@ class CircularRepository:
     async def get(self, circular_id: int) -> Circular | None:
         return await self.session.get(Circular, circular_id)
 
-    async def get_by_number(self, circular_number: str) -> Circular | None:
+    async def lock_corpus_writes(self) -> None:
+        """Serialize file ingest and source publication before the identity check."""
+        await self.session.execute(select(func.pg_advisory_xact_lock(837839482)))
+
+    async def get_by_number(
+        self, circular_number: str, *, include_history: bool = False
+    ) -> Circular | None:
         stmt = select(Circular).where(Circular.circular_number == circular_number)
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+        if not include_history:
+            today = regulatory_today()
+            stmt = stmt.where(
+                or_(Circular.issue_date.is_(None), Circular.issue_date <= today),
+                ~archived_circular(Circular.id),
+                ~inactive_circular_revision(Circular.id, today),
+                ~exists().where(
+                    LibraryDocument.circular_id == Circular.id,
+                    or_(
+                        LibraryDocument.effective_from > today,
+                        LibraryDocument.effective_to <= today,
+                    ),
+                ),
+            )
+        return await self.session.scalar(
+            stmt.order_by(Circular.source_version_number.desc()).limit(1)
+        )
 
     async def get_by_checksum(self, checksum: str) -> Circular | None:
         """Used to make re-ingestion idempotent."""
@@ -49,8 +73,11 @@ class CircularRepository:
         department: str | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
+        include_archived: bool = False,
     ) -> list[Circular]:
         stmt = self._filtered(select(Circular), query, department, date_from, date_to)
+        if not include_archived:
+            stmt = stmt.where(~archived_circular(Circular.id))
         stmt = stmt.order_by(Circular.issue_date.desc().nullslast(), Circular.id.desc())
         return list((await self.session.execute(stmt.limit(limit).offset(offset))).scalars())
 
@@ -61,10 +88,13 @@ class CircularRepository:
         department: str | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
+        include_archived: bool = False,
     ) -> int:
         stmt = self._filtered(
             select(func.count(Circular.id)), query, department, date_from, date_to
         )
+        if not include_archived:
+            stmt = stmt.where(~archived_circular(Circular.id))
         return int((await self.session.execute(stmt)).scalar_one())
 
     @staticmethod
@@ -97,19 +127,23 @@ class CircularRepository:
         """Distinct departments, for the metadata filter dropdown."""
         stmt = (
             select(Circular.department)
-            .where(Circular.department.is_not(None))
+            .where(Circular.department.is_not(None), ~archived_circular(Circular.id))
             .distinct()
             .order_by(Circular.department)
         )
         return [d for d in (await self.session.execute(stmt)).scalars() if d]
 
-    async def summaries(self, ids: list[int]) -> dict[int, tuple[str, str, date | None]]:
+    async def summaries(
+        self, ids: list[int], *, include_archived: bool = True
+    ) -> dict[int, tuple[str, str, date | None]]:
         """Number, title, and issue date per id — one query, for hydrating hits."""
         if not ids:
             return {}
         stmt = select(
             Circular.id, Circular.circular_number, Circular.title, Circular.issue_date
         ).where(Circular.id.in_(ids))
+        if not include_archived:
+            stmt = stmt.where(~archived_circular(Circular.id))
         rows = (await self.session.execute(stmt)).all()
         return {int(r[0]): (r[1], r[2], r[3]) for r in rows}
 

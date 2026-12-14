@@ -53,6 +53,11 @@ class CallBudget:
             else:
                 self.cost_usd += response.cost_usd
 
+    def record_hosted(self, reported_tokens: int) -> None:
+        with self._lock:
+            self.tokens += reported_tokens
+            self.unpriced_calls += 1
+
     @property
     def exhausted(self) -> bool:
         return self.exhausted_reason is not None

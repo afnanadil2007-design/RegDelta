@@ -115,6 +115,7 @@ export function CircularLeaf({
                       blocks={toBlocks(segments, {
                         stripPrefix: numberPrefix(paragraph),
                         keepLines: !paragraph.para_number && !paragraph.heading_path,
+                        leadHeading: true,
                       })}
                       pointer={
                         first ? (

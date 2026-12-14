@@ -102,13 +102,28 @@ def test_both_loaders_pass_the_hub_id_pinned_and_without_remote_code(
     assert constructors["reranker"]["revision"] == RERANKER_REVISION
     assert constructors["embedder"]["trust_remote_code"] is False
     assert constructors["reranker"]["trust_remote_code"] is False
+    for kwargs in constructors.values():
+        assert kwargs["token"] is False
+        assert kwargs["model_kwargs"] == {"use_safetensors": True}
 
 
 def test_the_installed_constructors_accept_trust_remote_code() -> None:
-    """Passing it explicitly relies on these signatures (sentence-transformers 3.4.1)."""
+    """Both pinned loaders must support disabling remote code."""
     for cls in (sentence_transformers.SentenceTransformer, sentence_transformers.CrossEncoder):
         parameter = inspect.signature(cls.__init__).parameters["trust_remote_code"]
         assert parameter.default is False
+
+
+def test_non_official_hub_is_refused(
+    constructors: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "ENDPOINT", "https://invalid.example")
+    for load in (embeddings.get_model, reranker.get_reranker):
+        with pytest.raises(ModelSourceError, match="official Hugging Face Hub"):
+            load()
+    assert not constructors
 
 
 def _plant_model(root: Path, name: str) -> Path:

@@ -7,7 +7,7 @@ integrity test and the groundedness layer-1 check consume.
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.corpus import Circular, Obligation, Paragraph
@@ -21,6 +21,9 @@ class ObligationRepository:
         self.session.add_all(obligations)
         await self.session.flush()
         return obligations
+
+    async def delete_for_circular(self, circular_id: int) -> None:
+        await self.session.execute(delete(Obligation).where(Obligation.circular_id == circular_id))
 
     async def get(self, obligation_id: int) -> Obligation | None:
         return await self.session.get(Obligation, obligation_id)

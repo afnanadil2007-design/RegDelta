@@ -6,10 +6,12 @@ Desktop, an agent runtime, a notebook) does. Run it to verify the server works
 without wiring up a real client.
 
     python -m mcp_server.test_mcp_client
+    python -m mcp_server.test_mcp_client --demo closeout --circular HTD-FICTIONAL/2026/09
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -19,21 +21,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-async def main() -> int:
+async def main(demo: str | None = None, circular: str | None = None) -> int:
     from fastmcp import Client
 
     print("Connecting to mcp_server.server over STDIO…\n")
 
     # The server is launched as a subprocess speaking MCP on stdin/stdout.
-    from fastmcp.client.transports import PythonStdioTransport
+    from fastmcp.client.transports import PythonStdioTransport, StdioTransport
 
     # A STDIO client passes the child only a minimal environment by default, so
     # the caller's POSTGRES_* settings would be dropped and the server would
     # connect to the default database instead of the one this check was run on.
-    transport = PythonStdioTransport(
-        script_path=str(ROOT / "mcp_server" / "server.py"),
-        python_cmd=sys.executable,
-        env=dict(os.environ),
+    transport = (
+        StdioTransport(command=str(ROOT / "scripts" / "demo"), args=["mcp", "synthetic", demo])
+        if demo
+        else PythonStdioTransport(
+            script_path=str(ROOT / "mcp_server" / "server.py"),
+            python_cmd=sys.executable,
+            env=dict(os.environ),
+        )
     )
 
     async with Client(transport) as client:
@@ -52,13 +58,17 @@ async def main() -> int:
             return 1
 
         # --- invocation: search ---
-        print("Calling search_circulars('margin collection reporting timeline')…")
+        query = circular or "margin collection reporting timeline"
+        print(f"Calling search_circulars({query!r})…")
         result = await client.call_tool(
             "search_circulars",
-            {"query": "margin collection reporting timeline", "top_k": 3},
+            {"query": query, "top_k": 3},
         )
         payload = _payload(result)
         results = payload.get("results", [])
+        if circular and not any(item["circular_number"] == circular for item in results):
+            print("The requested circular was not found in the named workspace.")
+            return 1
         print(f"  {len(results)} passage(s), refused={payload.get('refused')}")
         for item in results[:2]:
             print(f"    {item['circular_number']}  score={item['score']}")
@@ -82,7 +92,10 @@ async def main() -> int:
         payload = _payload(
             await client.call_tool(
                 "as_of_lookup",
-                {"question": "what were the KYC verification requirements", "as_of": "2021-06-30"},
+                {
+                    "question": circular or "what were the KYC verification requirements",
+                    "as_of": "2021-06-30",
+                },
             )
         )
         print(
@@ -120,6 +133,10 @@ def _payload(result: object) -> dict:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", help="Use an existing named fictional upload workspace.")
+    parser.add_argument("--circular", help="Confirm an exact indexed circular reference.")
+    args = parser.parse_args()
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    raise SystemExit(asyncio.run(main()))
+    raise SystemExit(asyncio.run(main(args.demo, args.circular)))

@@ -28,17 +28,12 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 @lru_cache(maxsize=1)
 def configure_torch_threads() -> int:
-    """Let torch use every core.
-
-    Torch defaults to roughly half the available cores, which on a small CPU
-    box costs a measured ~35% of reranking throughput. Called once from each
-    model loader.
-    """
+    """Set a bounded CPU budget once for both pinned local models."""
     import os
 
     import torch
 
-    threads = os.cpu_count() or 1
+    threads = min(get_settings().model_cpu_threads, os.cpu_count() or 1)
     torch.set_num_threads(threads)
     log.info("torch.threads_configured", extra={"threads": threads})
     return threads
@@ -50,6 +45,11 @@ _model_lock = threading.Lock()
 # and the HuggingFace fast tokenizer is not thread-safe ("Already borrowed").
 # See reranker._predict_lock for the same reasoning.
 _encode_lock = threading.Lock()
+
+
+def model_is_loaded() -> bool:
+    """Report in-process readiness without initializing the model."""
+    return _model is not None
 
 
 def get_model() -> SentenceTransformer:
@@ -82,6 +82,8 @@ def get_model() -> SentenceTransformer:
                     ),
                     revision=settings.embedding_model_revision,
                     trust_remote_code=False,
+                    token=False,
+                    model_kwargs={"use_safetensors": True},
                     device="cpu",
                 )
     return _model
@@ -114,3 +116,8 @@ def embed_query(text: str) -> list[float]:
             convert_to_numpy=True,
         )
     return vector.tolist()
+
+
+def embed_queries(texts: list[str]) -> list[list[float]]:
+    """Encode assessment queries together with the same query-side instruction."""
+    return embed_documents([QUERY_PREFIX + text for text in texts], batch_size=16)

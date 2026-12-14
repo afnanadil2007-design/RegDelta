@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
-import { PageHeader, SyntheticTag } from "@/components/lexicon";
+import { PageHeader } from "@/components/lexicon";
 import {
   isAbort,
   isMode,
@@ -13,10 +13,11 @@ import {
   useElapsed,
 } from "@/components/SearchForm";
 import { SearchResults } from "@/components/SearchResults";
-import { Field, Select } from "@/components/ui/controls";
+import { Field, Input, Select } from "@/components/ui/controls";
 import { EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
 import { useDepartments } from "@/hooks/queries";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { isIsoDate } from "@/lib/temporal";
 import { queryTerms } from "@/lib/text";
 import type { RetrievalMode } from "@/types/api";
 
@@ -27,10 +28,12 @@ export default function Search() {
   const urlQuery = params.get("q") ?? "";
   const urlMode = params.get("mode");
   const urlDepartment = params.get("department") ?? "";
+  const urlDate = params.get("as_of");
 
   const [text, setText] = useState(urlQuery);
   const [mode, setMode] = useState<RetrievalMode>(isMode(urlMode) ? urlMode : "hybrid");
   const [department, setDepartment] = useState(urlDepartment);
+  const [date, setDate] = useState(isIsoDate(urlDate) ? urlDate : "");
   const [error, setError] = useState<string | null>(null);
   const departments = useDepartments();
   const { search, run, cancel, isCurrent } = useCancellableSearch();
@@ -41,9 +44,12 @@ export default function Search() {
   // current and does not run it twice.
   useEffect(() => {
     if (!urlQuery.trim()) return;
-    const request = searchRequest(urlQuery, isMode(urlMode) ? urlMode : "hybrid", urlDepartment);
+    const request = {
+      ...searchRequest(urlQuery, isMode(urlMode) ? urlMode : "hybrid", urlDepartment),
+      ...(isIsoDate(urlDate) ? { as_of: urlDate } : {}),
+    };
     if (!isCurrent(request)) run(request);
-  }, [run, isCurrent, urlQuery, urlMode, urlDepartment]);
+  }, [run, isCurrent, urlQuery, urlMode, urlDepartment, urlDate]);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -54,7 +60,8 @@ export default function Search() {
     setError(null);
     const next: Record<string, string> = { q: text.trim(), mode };
     if (department) next.department = department;
-    run(searchRequest(text, mode, department));
+    if (date) next.as_of = date;
+    run({ ...searchRequest(text, mode, department), ...(date ? { as_of: date } : {}) });
     setParams(next, { replace: true });
   };
 
@@ -63,13 +70,17 @@ export default function Search() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Search"
-        context={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            Find passages across every circular. Retrieval only: no model writes an answer.
-            <SyntheticTag>Synthetic corpus</SyntheticTag>
-          </span>
-        }
+        context="Find passages in the indexed circulars by topic, wording or circular number."
       />
+      <nav
+        aria-label="Research views"
+        className="flex items-end gap-5 border-b border-ink-soft pb-2 text-sm font-semibold"
+      >
+        <Link to="/search" aria-current="page">
+          Find evidence
+        </Link>
+        <Link to="/ask">Ask a question</Link>
+      </nav>
       <form
         role="search"
         onSubmit={submit}
@@ -97,7 +108,20 @@ export default function Search() {
             )}
           </Field>
         </div>
-        <ModeControl mode={mode} onChange={setMode} />
+        <details
+          open={Boolean(urlDate) || (isMode(urlMode) && urlMode !== "hybrid") || undefined}
+          className="border-t border-rule pt-3"
+        >
+          <summary className="text-sm font-semibold">Advanced search</summary>
+          <div className="mt-3 flex flex-col gap-3">
+            <Field label="As of date" className="max-w-xs">
+              {({ id }) => (
+                <Input id={id} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+              )}
+            </Field>
+            <ModeControl mode={mode} onChange={setMode} />
+          </div>
+        </details>
         <SubmitOrCancel pending={search.isPending} elapsed={elapsed} onCancel={cancel} />
       </form>
 
@@ -106,7 +130,7 @@ export default function Search() {
           <>
             <p className="text-sm text-ink-soft">
               {mode === "hybrid_rerank"
-                ? "Re-scoring candidate passages with the cross-encoder: about a minute on a laptop CPU, sometimes more. Cancel stops the wait; the server still finishes this search, and asking again picks up its result."
+                ? "Scoring candidate passages for relevance. Cancel stops your wait."
                 : "Searching."}
             </p>
             <Skeleton lines={6} label="results" />
@@ -116,17 +140,18 @@ export default function Search() {
           <RequestError
             error={search.error}
             what="results"
-            onRetry={() => run(searchRequest(text || urlQuery, mode, department))}
+            onRetry={() =>
+              run({ ...searchRequest(text || urlQuery, mode, department), ...(date ? { as_of: date } : {}) })
+            }
           />
         ) : null}
         {result && !search.isPending ? (
-          <SearchResults result={result} terms={queryTerms(urlQuery || text)} />
+          <SearchResults result={result} terms={queryTerms(urlQuery || text)} asOf={urlDate} />
         ) : null}
         {search.isIdle && !result ? (
           <EmptyState title="Search by meaning or by number">
-            Hybrid search combines meaning and exact wording and answers in well under a second. Hybrid +
-            rerank reads each candidate closely and is the only mode that refuses when nothing is relevant
-            enough.
+            Hybrid search combines meaning and exact wording. Choose hybrid + rerank to check the relevance of
+            each candidate in a deeper search.
           </EmptyState>
         ) : null}
       </section>

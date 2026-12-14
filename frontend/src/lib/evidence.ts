@@ -49,7 +49,7 @@ export function isSectionHeading(paragraph: Paragraph): boolean {
 }
 
 /** Matches a paragraph's own leading number, which the shoulder already shows. */
-export function numberPrefix(paragraph: Paragraph): RegExp | undefined {
+export function numberPrefix(paragraph: Pick<Paragraph, "para_number">): RegExp | undefined {
   if (!paragraph.para_number) return undefined;
   const escaped = paragraph.para_number.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^\\s*\\(?${escaped}[.)]\\s+`);

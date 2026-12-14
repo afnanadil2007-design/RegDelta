@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ErrorBar, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { GuideHead, PageHeader, Plate, SyntheticTag } from "@/components/lexicon";
-import { SegmentedControl } from "@/components/ui/controls";
+import { Button, Field, SegmentedControl, Select } from "@/components/ui/controls";
 import { EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
 import { Table, Td, Th } from "@/components/ui/table";
 import { useEvalRuns } from "@/hooks/queries";
@@ -82,6 +82,10 @@ function latestBy<K>(runs: EvalRun[], key: (run: EvalRun) => K): Map<K, EvalRun>
 function Provenance({ run }: { run: EvalRun }) {
   const config = run.config ?? {};
   const dirty = typeof config.dirty_digest === "string" ? config.dirty_digest : null;
+  const corpus =
+    typeof config.data === "object" && config.data !== null && "corpus" in config.data
+      ? config.data.corpus
+      : null;
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
       <dt className="text-ink-soft">Code</dt>
@@ -90,7 +94,12 @@ function Provenance({ run }: { run: EvalRun }) {
         {dirty ? ` with uncommitted changes (digest ${dirty.slice(0, 12)})` : ""}
       </dd>
       <dt className="text-ink-soft">Dataset</dt>
-      <dd className="break-words">{run.dataset ?? "Not recorded"}</dd>
+      <dd className="flex flex-wrap gap-2 break-words">
+        {run.dataset ?? "Not recorded"}
+        {typeof corpus === "string" && corpus.startsWith("synthetic") && (
+          <SyntheticTag>Synthetic corpus</SyntheticTag>
+        )}
+      </dd>
       <dt className="text-ink-soft">Finished</dt>
       <dd>{formatDateTime(run.finished_at, "Did not finish")}</dd>
       {run.notes ? (
@@ -101,6 +110,30 @@ function Provenance({ run }: { run: EvalRun }) {
       ) : null}
     </dl>
   );
+}
+
+function retrievalGroups(runs: EvalRun[]): EvalRun[][] {
+  const groups = new Map<string, EvalRun[]>();
+  for (const run of runs) {
+    const group =
+      run.finished_at && typeof run.config?.label === "string"
+        ? JSON.stringify([run.git_sha, run.dataset, run.config])
+        : String(run.id);
+    const members = groups.get(group) ?? [];
+    members.push(run);
+    groups.set(group, members);
+  }
+  return [...groups.values()];
+}
+
+function downloadRuns(runs: EvalRun[]) {
+  const payload = new Blob([JSON.stringify(runs, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(payload);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "regdelta-evaluation.json";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function RetrievalAblation({ runs }: { runs: EvalRun[] }) {
@@ -134,18 +167,19 @@ function RetrievalAblation({ runs }: { runs: EvalRun[] }) {
 
   // Only ranking quality is charted; refusal and latency read better as numbers.
   const chartMetric = metricNames.includes("recall@10") ? "recall@10" : undefined;
-  const chartData = modes.map((mode) => {
+  const chartData = modes.flatMap((mode) => {
     const metric = chartMetric ? find(mode, chartMetric) : undefined;
-    const low = metric ? detailNumber(metric, "ci_low") : null;
-    const high = metric ? detailNumber(metric, "ci_high") : null;
-    return {
-      mode: MODE[mode].label,
-      value: metric?.metric_value ?? 0,
-      error:
-        low !== null && high !== null && metric
-          ? [metric.metric_value - low, high - metric.metric_value]
-          : undefined,
-    };
+    if (!metric) return [];
+    const low = detailNumber(metric, "ci_low");
+    const high = detailNumber(metric, "ci_high");
+    return [
+      {
+        mode: MODE[mode].label,
+        value: metric.metric_value,
+        error:
+          low !== null && high !== null ? [metric.metric_value - low, high - metric.metric_value] : undefined,
+      },
+    ];
   });
   // One provenance block when every mode's run shares code, data and notes.
   const modeRuns = modes.map((mode) => latest.get(mode) as EvalRun);
@@ -165,10 +199,14 @@ function RetrievalAblation({ runs }: { runs: EvalRun[] }) {
         title="Retrieval ablation"
         last={MODE[modes[modes.length - 1]]?.label}
       />
-      <p className="max-w-measure text-base text-ink-soft">
-        Every mode answers the same query manifest through the same code path the search page uses. Relevance
-        is judged against a gold set; see the provenance below for which one.
-      </p>
+      <details className="max-w-measure text-sm text-ink-soft">
+        <summary className="font-semibold text-ink">Read the metrics</summary>
+        <p className="mt-2">
+          Recall measures how often labelled evidence appears among the first results. MRR rewards finding it
+          near the top. Refusal and latency are counted separately. The manifest and label provenance are
+          recorded below.
+        </p>
+      </details>
       {subsets.length > 1 ? (
         <SegmentedControl
           label="Queries"
@@ -235,7 +273,13 @@ function RetrievalAblation({ runs }: { runs: EvalRun[] }) {
                   <Tooltip
                     cursor={{ fill: "var(--desk)" }}
                     formatter={(value: number) => value.toFixed(3)}
-                    contentStyle={{ border: "1px solid var(--ink)", borderRadius: 3, fontSize: 13 }}
+                    contentStyle={{
+                      background: "var(--paper-raised)",
+                      color: "var(--ink)",
+                      border: "1px solid var(--ink)",
+                      borderRadius: 3,
+                      fontSize: 13,
+                    }}
                   />
                   <Bar
                     dataKey="value"
@@ -309,21 +353,28 @@ function SuiteRun({ run }: { run: EvalRun }) {
 export default function Evaluation() {
   useDocumentTitle("Evaluation");
   const runs = useEvalRuns();
-  const retrieval = runs.data?.filter((run) => run.suite === "retrieval") ?? [];
+  const groups = retrievalGroups(
+    runs.data?.filter((run) => run.suite === "retrieval" && run.finished_at) ?? [],
+  );
+  const [groupIndex, setGroupIndex] = useState(0);
+  const retrieval = groups[groupIndex] ?? groups[0];
+  const unfinished = runs.data?.filter((run) => !run.finished_at) ?? [];
   const others = [
-    ...latestBy(runs.data?.filter((run) => run.suite !== "retrieval") ?? [], (run) => run.suite).values(),
+    ...latestBy(
+      runs.data?.filter((run) => run.suite !== "retrieval" && run.finished_at) ?? [],
+      (run) => run.suite,
+    ).values(),
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Evaluation"
-        context={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            Measurements of this build on its own corpus. They describe the pipeline, not performance on real
-            SEBI circulars.
-            <SyntheticTag>Synthetic corpus</SyntheticTag>
-          </span>
+        context="Measurements saved by the evaluation runner, with their original corpus and build provenance."
+        actions={
+          Boolean(runs.data?.length) && (
+            <Button onClick={() => downloadRuns(runs.data ?? [])}>Download metrics JSON</Button>
+          )
         }
       />
       {runs.isPending ? <Skeleton lines={8} label="evaluation runs" /> : null}
@@ -333,13 +384,45 @@ export default function Evaluation() {
       {runs.data && runs.data.length === 0 ? (
         <div className="bg-paper px-5 py-4">
           <EmptyState title="No evaluation has been recorded in this database">
-            Run <span className="font-semibold text-ink">make eval</span> against this database to measure
-            every retrieval mode on the same queries. Results, with the code version that produced them,
-            appear here.
+            This page reports how well search finds the right passage for a labelled, fictional question set.
+            Nothing has been measured in this workspace, and your own documents are never used for it. The
+            project's recorded results are in <code>docs/evaluation.md</code>; to measure again, run{" "}
+            <code>make eval</code> against a dedicated synthetic database.
           </EmptyState>
         </div>
       ) : null}
-      {retrieval.length > 0 ? <RetrievalAblation runs={retrieval} /> : null}
+      {groups.length > 1 && (
+        <Field label="Evaluation run" className="w-full max-w-md">
+          {({ id }) => (
+            <Select
+              id={id}
+              value={String(groupIndex)}
+              onChange={(event) => setGroupIndex(Number(event.target.value))}
+            >
+              {groups.map(([run], index) => (
+                <option key={run.id} value={index}>
+                  {typeof run.config?.label === "string" ? run.config.label : (run.dataset ?? "Retrieval")} ·{" "}
+                  {formatDateTime(run.finished_at)}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+      )}
+      {retrieval ? <RetrievalAblation key={retrieval[0].id} runs={retrieval} /> : null}
+      {unfinished.length > 0 && (
+        <details className="bg-paper px-5 py-4">
+          <summary className="font-semibold">Unfinished runs ({unfinished.length})</summary>
+          <ul className="mt-2 list-disc space-y-2 pl-4">
+            {unfinished.map((run) => (
+              <li key={run.id}>
+                {run.suite} · Started {formatDateTime(run.started_at)}
+                {run.notes ? ` · ${run.notes}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {others.map((run) => (
         <SuiteRun key={run.id} run={run} />
       ))}

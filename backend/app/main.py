@@ -11,9 +11,11 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import JSONResponse
 
 # psycopg's async driver cannot run on Windows' default ProactorEventLoop, and
 # uvicorn creates its loop *after* importing this module — so the policy must
@@ -30,7 +32,17 @@ from app.core.errors import (
     validation_error_handler,
 )
 from app.core.logging import configure_logging, get_logger
-from app.routers import assessments, circulars, evaluation, health, policy, search
+from app.routers import (
+    assessments,
+    circulars,
+    documents,
+    evaluation,
+    health,
+    policy,
+    reports,
+    search,
+    workspace,
+)
 
 log = get_logger("app.main")
 
@@ -45,10 +57,11 @@ async def _warm_models() -> None:
     """
     try:
         from app.ai.retrieval.embeddings import get_model
+        from app.ai.retrieval.execution import run_embedding, run_reranker
         from app.ai.retrieval.reranker import get_reranker
 
-        await asyncio.to_thread(get_model)
-        await asyncio.to_thread(get_reranker)
+        await run_embedding(get_model)
+        await run_reranker(get_reranker)
         log.info("regdelta.models_warmed")
     except Exception:  # noqa: BLE001 - warmup is best-effort; never fail startup
         log.exception("regdelta.model_warmup_failed")
@@ -99,15 +112,46 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "Last-Event-ID"],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Content-Type", "Last-Event-ID", "X-Filename"],
     )
+
+    @app.middleware("http")
+    async def guard_local_mutation(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.method in {"POST", "DELETE", "PUT", "PATCH"}:
+            origin = request.headers.get("origin")
+            own_origin = str(request.base_url).rstrip("/")
+            if request.headers.get("sec-fetch-site") == "cross-site" or (
+                origin is not None and origin not in {own_origin, *settings.cors_origin_list}
+            ):
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "origin_refused",
+                            "message": "Use the local RegDelta origin.",
+                        }
+                    },
+                    status_code=403,
+                )
+        return await call_next(request)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, unhandled_error_handler)
 
-    for module in (health, circulars, search, assessments, policy, evaluation):
+    for module in (
+        health,
+        circulars,
+        search,
+        assessments,
+        policy,
+        evaluation,
+        documents,
+        reports,
+        workspace,
+    ):
         app.include_router(module.router, prefix="/api")
     return app
 

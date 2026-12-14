@@ -17,7 +17,7 @@ web
   issued they read it, see which obligations it imposes, check each against
   the firm's internal compliance manual, and accept or reject every machine
   finding before anything changes in policy.
-- **Secondary — evaluators of the engineering** (*confirmed*): interviewers and
+- **Secondary — evaluators of the engineering** (*confirmed*): engineers and
   academic reviewers walking through the system to judge its retrieval,
   verification, and evaluation work. They need provenance, methodology, and
   limitations to be inspectable from the UI, not only from the README.

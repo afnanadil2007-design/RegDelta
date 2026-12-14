@@ -7,9 +7,13 @@ would be measuring the wrong thing.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import asyncio
+
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import ApiError
+from app.db.models.enums import RetrievalMode
 from app.db.session import get_session
 from app.repositories.search import SearchFilters
 from app.routers.schemas import (
@@ -43,10 +47,7 @@ def _to_hit(row: SearchHitData) -> SearchHit:
     )
 
 
-@router.post("/search", response_model=SearchResponse)
-async def search(
-    payload: SearchRequest, session: AsyncSession = Depends(get_session)
-) -> SearchResponse:
+async def search(payload: SearchRequest, session: AsyncSession) -> SearchResponse:
     outcome = await search_service(
         session,
         payload.query.strip(),
@@ -57,6 +58,7 @@ async def search(
             date_from=payload.date_from,
             date_to=payload.date_to,
             doc_type=payload.doc_type,
+            circular_id=payload.circular_id,
         ),
         top_k=payload.top_k,
     )
@@ -75,3 +77,34 @@ async def search(
         ],
         elapsed_ms=outcome.elapsed_ms,
     )
+
+
+@router.post("/search", response_model=SearchResponse, operation_id="search_api_search_post")
+async def search_endpoint(
+    payload: SearchRequest, request: Request, session: AsyncSession = Depends(get_session)
+) -> SearchResponse | Response:
+    if payload.mode is not RetrievalMode.HYBRID_RERANK:
+        return await search(payload, session)
+
+    async def disconnected() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    results = asyncio.create_task(search(payload, session))
+    gone = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((results, gone), return_when=asyncio.FIRST_COMPLETED)
+        if results not in done:
+            return Response(status_code=499)
+        return results.result()
+    except TimeoutError as exc:
+        raise ApiError(
+            503,
+            "deep_search_incomplete",
+            "Deep search did not finish in time. Narrow the scope or try Hybrid search.",
+        ) from exc
+    finally:
+        for task in (results, gone):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(results, gone, return_exceptions=True)

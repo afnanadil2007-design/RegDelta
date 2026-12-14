@@ -1,0 +1,389 @@
+#!/usr/bin/env bash
+# Run the loopback demo against its own Compose project and database.
+set -euo pipefail
+umask 077
+cd -P "$(dirname "$0")/.."
+root=$PWD
+action=${1:-start}
+if [[ $action == configure-ai ]]; then
+    shift
+    exec env PYTHONPATH="$root/backend" python3 -m app.ai.provider_secrets "$@"
+fi
+profile=${2:-sample}
+instance=${3:-default}
+if [[ $# -gt 3 || ! $profile =~ ^(sample|private|synthetic)$ || ! $instance =~ ^[a-z][a-z0-9]{0,19}$ ]]; then
+    echo "Usage: scripts/demo [start|fresh|setup|prepare-models|eval|preflight|status|stop|logs|mcp|mcp-http|mcp-token|mcp-revoke] [sample|private|synthetic] [instance]"
+    exit 2
+fi
+if [[ $action == eval && ( $profile != sample || $instance != evaluation ) ]]; then
+    echo "Use make eval for the dedicated synthetic evaluation database."
+    exit 2
+fi
+state="$root/.local/demo/$profile-$instance"
+revoke_mcp() { rm -f -- "$state/mcp-http.token.json" "$state/mcp-http.client-token"; }
+# Revoking works even when the workspace is stopped or its ports are not set.
+if [[ $action == mcp-revoke ]]; then
+    revoke_mcp
+    echo "Loopback MCP token revoked."
+    exit 0
+fi
+mkdir -p "$state"
+export COMPOSE_PROJECT_NAME="regdelta-demo-$profile-$instance" COMPOSE_FILE="$root/docker-compose.yml"
+default_db=55436 default_api=8040 default_web=5173
+if [[ $profile == synthetic ]]; then
+    default_db=55442 default_api=8062 default_web=5194
+fi
+if [[ $profile == sample && $instance == evaluation ]]; then
+    default_db=55437 default_api=8041 default_web=5181
+fi
+export POSTGRES_HOST=127.0.0.1 POSTGRES_USER=regdelta DATABASE_URL=
+export POSTGRES_DB="regdelta_demo_${profile}_${instance}" POSTGRES_PORT=${RD_DEMO_DB_PORT:-$default_db}
+export API_HOST=127.0.0.1 API_PORT=${RD_DEMO_API_PORT:-$default_api}
+export REGDELTA_WEB_PORT=${RD_DEMO_WEB_PORT:-$default_web} VITE_API_BASE=/api
+for port in "$POSTGRES_PORT" "$API_PORT" "$REGDELTA_WEB_PORT"; do
+    [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || { echo "Invalid demo port"; exit 2; }
+done
+[[ $POSTGRES_PORT != "$API_PORT" && $POSTGRES_PORT != "$REGDELTA_WEB_PORT" && $API_PORT != "$REGDELTA_WEB_PORT" ]] || {
+    echo "The database, API, and browser ports must be distinct."
+    exit 2
+}
+export REGDELTA_API_URL="http://127.0.0.1:$API_PORT" CORS_ORIGINS="http://127.0.0.1:$REGDELTA_WEB_PORT"
+export REGDELTA_DEMO_OWNER="$state" REGDELTA_WORKSPACE="$profile"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+owned_model_cache="$root/.local/model-cache"
+default_model_cache="${XDG_CACHE_HOME:-$HOME/.cache}/huggingface"
+if [[ -d $owned_model_cache/hub ]]; then default_model_cache=$owned_model_cache; fi
+export HF_HOME="${HF_HOME:-$default_model_cache}"
+export LLM_PROVIDER=deterministic REGDELTA_ALLOW_PAID_CALLS=0
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+# Provider secrets belong only to the API process.
+rd_groq_key=${RD_HOSTED_GROQ_KEY:-}
+rd_cloudflare_token=${RD_HOSTED_CLOUDFLARE_TOKEN:-}
+unset RD_HOSTED_GROQ_KEY RD_HOSTED_CLOUDFLARE_TOKEN
+export WARM_MODELS_ON_STARTUP=${RD_DEMO_PREWARM:-false}
+export PYTHONPATH="$root/backend:$root"
+managed_python="$root/.local/venv311/bin/python"
+owner_python="${XDG_DATA_HOME:-$HOME/.local/share}/regdelta/venv/bin/python"
+py=${RD_DEMO_PYTHON:-"$managed_python"}
+if [[ -z ${RD_DEMO_PYTHON:-} && -x $owner_python && ! -x $managed_python ]]; then py=$owner_python; fi
+
+exec 9>"$state/control.lock"
+flock -x 9
+ports="$POSTGRES_PORT $API_PORT $REGDELTA_WEB_PORT"
+if [[ $action == fresh ]]; then
+    if [[ $instance == default || -e $state/ports || -e $state/db-password ]]; then
+        echo "Choose an unused instance name with fresh."
+        exit 2
+    fi
+    if [[ -n $(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME") ]]; then
+        echo "The requested instance already has a Docker volume."
+        exit 2
+    fi
+    action=start
+fi
+if [[ -e $state/ports && $(<"$state/ports") != "$ports" && $action =~ ^(start|status|stop|eval|preflight|mcp|mcp-http|mcp-token)$ ]]; then
+    read -r old_db old_api old_web < "$state/ports"
+    echo "Use the original ports for this instance: RD_DEMO_DB_PORT=$old_db RD_DEMO_API_PORT=$old_api RD_DEMO_WEB_PORT=$old_web"
+    exit 2
+fi
+export POSTGRES_PASSWORD=
+if [[ -s $state/db-password ]]; then
+    IFS= read -r POSTGRES_PASSWORD < "$state/db-password"
+fi
+
+owned_pid() {
+    local pid
+    [[ -r $state/$1.pid ]] || return 1
+    IFS= read -r pid < "$state/$1.pid"
+    [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/environ ]] || return 1
+    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Fx "REGDELTA_DEMO_OWNER=$state" > /dev/null || return 1
+    printf '%s\n' "$pid"
+}
+
+check_volume_owner() {
+    local created checkout
+    if ! created=$(docker volume inspect --format '{{.CreatedAt}}' "${COMPOSE_PROJECT_NAME}_pgdata" 2>/dev/null); then
+        return 0
+    fi
+    if [[ -s $state/db-password ]]; then
+        if [[ -s $state/volume-created ]]; then
+            if [[ $(<"$state/volume-created") == "$created" ]]; then return 0; fi
+        else
+            checkout=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "${COMPOSE_PROJECT_NAME}-postgres-1" 2>/dev/null || true)
+            if [[ $checkout == "$root" ]]; then return 0; fi
+        fi
+    fi
+    echo "This instance has a PostgreSQL volume without matching checkout state. Choose an unused instance name."
+    return 1
+}
+
+check_ports() {
+    local role port
+    check_volume_owner
+    python3 scripts/stack_check.py postgres
+    for role in api web; do
+        if owned_pid "$role" >/dev/null; then continue; fi
+        port=$API_PORT
+        if [[ $role == web ]]; then port=$REGDELTA_WEB_PORT; fi
+        if ! python3 -c 'import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2>/dev/null; then
+            echo "$role port $port is occupied. Choose an explicit RD_DEMO_*_PORT."
+            ss -ltnp "sport = :$port" || true
+            exit 1
+        fi
+    done
+}
+
+verify_python() {
+    "$py" - <<'PY'
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+assert sys.version_info[:2] == (3, 11), "RegDelta requires Python 3.11"
+missing = []
+for spec in Path("backend/requirements.lock").read_text().splitlines():
+    if "==" not in spec or spec.startswith("#"):
+        continue
+    name, expected = spec.split("==", 1)
+    try:
+        if version(name) != expected:
+            missing.append(name)
+    except PackageNotFoundError:
+        missing.append(name)
+if missing:
+    sys.exit("Missing or mismatched locked packages: " + ", ".join(missing))
+PY
+}
+
+setup() {
+    (
+        flock -x 8
+        setup_dependencies
+    ) 8>"$root/.local/demo/dependencies.lock"
+}
+
+setup_dependencies() {
+    node -e 'const major = Number(process.versions.node.split(".")[0]); if (major !== 20 && major < 22) { console.error("Use Node 20 or 22+"); process.exit(1); }'
+    if [[ ! -x $py ]]; then
+        if [[ $py != "$managed_python" ]]; then
+            echo "RD_DEMO_PYTHON must name an existing Python 3.11 interpreter."
+            exit 1
+        fi
+        python3.11 -m venv "$(dirname "$(dirname "$py")")"
+    fi
+    "$py" -c 'import sys; sys.exit("RegDelta requires Python 3.11") if sys.version_info[:2] != (3,11) else None'
+    if ! verify_python; then
+        if [[ $py != "$managed_python" ]]; then
+            echo "Selected interpreter differs from the lockfile. Use RD_DEMO_PYTHON=$managed_python to set up the managed environment."
+            exit 1
+        fi
+        torch_line=$(sed -n '/^torch==/p' backend/requirements.lock)
+        "$py" -m pip download --no-deps --index-url https://download.pytorch.org/whl/cpu --dest "$state" "$torch_line"
+        "$py" -m pip install --no-cache-dir --no-deps --find-links "$state" -r backend/requirements.lock
+        verify_python
+    fi
+    env -u PYTHONPATH "$py" -m pip check
+    local python_lock manifest
+    python_lock=$(sha256sum backend/requirements.lock | cut -d' ' -f1)
+    manifest="$root/.local/demo/python-$python_lock.json"
+    if ! "$py" -c 'import json,sys; from pathlib import Path; path=Path(sys.argv[1]); sys.exit(not (path.is_file() and json.loads(path.read_text()).get("interpreter") == sys.executable))' "$manifest"; then
+        "$py" - "$manifest" "$python_lock" <<'PY'
+import json
+import sys
+from pathlib import Path
+import fastapi
+import psycopg
+import torch
+
+if torch.version.cuda is not None or not torch.__version__.endswith("+cpu"):
+    raise SystemExit("The RegDelta demo requires the locked CPU Torch build.")
+Path(sys.argv[1]).write_text(json.dumps({
+    "interpreter": sys.executable,
+    "python": sys.version.split()[0],
+    "requirements_sha256": sys.argv[2],
+    "torch": torch.__version__,
+    "fastapi": fastapi.__version__,
+    "psycopg": psycopg.__version__,
+}) + "\n")
+PY
+    fi
+    local lock
+    lock=$(sha256sum frontend/package-lock.json | cut -d' ' -f1)
+    if [[ ! -x frontend/node_modules/.bin/vite || ! -f frontend/node_modules/.regdelta-lock || $(cat frontend/node_modules/.regdelta-lock) != "$lock" ]]; then
+        (cd frontend && npm ci && printf '%s\n' "$lock" > node_modules/.regdelta-lock)
+    fi
+}
+
+prepare_models() {
+    HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 HF_HUB_DISABLE_XET=1 "$py" - "$state/models.json" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+from app.core.model_sources import APPROVED
+manifest = {}
+for role, (model, revision) in APPROVED.items():
+    snapshot = Path(snapshot_download(
+        model, revision=revision, endpoint="https://huggingface.co", token=False,
+        allow_patterns=["*.json", "model.safetensors", "*.txt", "*.model", "README.md", "LICENSE*"],
+    ))
+    with (snapshot / "model.safetensors").open("rb") as weight:
+        manifest[role] = {"model": model, "revision": revision,
+                          "sha256": hashlib.file_digest(weight, "sha256").hexdigest()}
+    card = snapshot / "README.md"
+    if card.is_file():
+        manifest[role]["license"] = next(
+            (line.split(":", 1)[1].strip() for line in card.read_text().splitlines()
+             if line.startswith("license:")), "see repository model card")
+    print(model, revision)
+Path(sys.argv[1]).write_text(json.dumps(manifest, indent=2) + "\n")
+PY
+}
+
+check_model_cache() {
+    "$py" - <<'PY'
+from pathlib import Path
+from huggingface_hub.constants import HF_HUB_CACHE
+from app.core.model_sources import APPROVED
+
+for model, revision in APPROVED.values():
+    snapshot = Path(HF_HUB_CACHE) / ("models--" + model.replace("/", "--")) / "snapshots" / revision
+    if not (snapshot / "model.safetensors").is_file():
+        raise SystemExit(f"Missing pinned model {model}@{revision}. Run ./scripts/demo prepare-models.")
+PY
+}
+
+status() {
+    if ! curl --noproxy '*' --max-time 4 -sS "$CORS_ORIGINS/api/ready" |
+        python3 -c '
+import json, sys
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    sys.exit("RegDelta readiness response unavailable.")
+if result.get("service") != "regdelta" or result.get("database") != sys.argv[1] or result.get("scope") != sys.argv[2]:
+    sys.exit("RegDelta readiness database or workspace identity does not match.")
+print(json.dumps(result))
+sys.exit(0 if result.get("ready") is True else 1)
+' "$POSTGRES_DB" "$profile"; then
+        return 1
+    fi
+    echo "$CORS_ORIGINS"
+}
+launch() {
+    local role=$1 dir=$2
+    shift 2
+    if owned_pid "$role" >/dev/null; then return; fi
+    (
+        cd "$dir"
+        exec setsid --fork bash -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' \
+            regdelta "$state/$role.pid" "$@" 9>&-
+    ) >> "$state/$role.log" 2>&1 < /dev/null
+}
+case "$action" in
+    mcp|mcp-http|mcp-token)
+        if [[ $profile != synthetic || ! -x $py || ! -s $state/ports || ! -s $state/db-password ]]; then
+            echo "Start the named fictional upload demo before connecting MCP." >&2
+            exit 1
+        fi
+        if ! owned_pid api >/dev/null || ! owned_pid web >/dev/null || ! status >/dev/null; then
+            echo "MCP could not verify the running RegDelta demo." >&2
+            exit 1
+        fi
+        if [[ -n ${RD_MCP_PUBLIC_HOST:-} && $instance != remote* ]]; then
+            echo "A public MCP endpoint is allowed only for an isolated instance named remote." >&2
+            exit 1
+        fi
+        mkdir -m 700 -p "$state/mcp-imports"
+        mcp_args=()
+        mcp_http=0
+        case "$action" in
+            mcp-http) mcp_http=1 ;;
+            mcp-token) mcp_args=(--issue "${RD_MCP_SCOPE:-read}") ;;
+        esac
+        exec env -i PATH="$PATH" HOME="$HOME" PYTHONPATH="$PYTHONPATH" \
+            HF_HOME="$HF_HOME" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+            REGDELTA_MCP_STATE="$state" REGDELTA_MCP_HTTP="$mcp_http" \
+            REGDELTA_MCP_PORT="${RD_MCP_PORT:-8064}" REGDELTA_WORKSPACE="$profile" \
+            REGDELTA_MCP_PUBLIC_HOST="${RD_MCP_PUBLIC_HOST:-}" \
+            REGDELTA_API_URL="$REGDELTA_API_URL" \
+            RD_HOSTED_GROQ_KEY= RD_HOSTED_CLOUDFLARE_TOKEN= GROQ_API_KEY= ANTHROPIC_API_KEY= \
+            POSTGRES_HOST="$POSTGRES_HOST" POSTGRES_USER="$POSTGRES_USER" \
+            POSTGRES_DB="$POSTGRES_DB" POSTGRES_PORT="$POSTGRES_PORT" DATABASE_URL= \
+            "$py" -m mcp_server.launch "${mcp_args[@]}" 9>&-
+        ;;
+    preflight) check_ports; df -h .; free -h; printf 'CPUs: %s\n' "$(nproc)"; node -v ;;
+    setup) setup ;;
+    prepare-models) prepare_models ;;
+    status) set -o pipefail; status ;;
+    logs) tail -n 65 "$state/api.log" "$state/web.log" ;;
+    stop)
+        revoke_mcp
+        check_volume_owner
+        python3 scripts/stack_check.py --ownership-only postgres
+        for role in web api; do
+            if pid=$(owned_pid "$role"); then kill "$pid"; fi
+        done
+        for _ in {1..15}; do
+            if ! owned_pid web >/dev/null && ! owned_pid api >/dev/null; then break; fi
+            sleep 1
+        done
+        if owned_pid web >/dev/null || owned_pid api >/dev/null; then
+            echo "An owned process is still shutting down. Check the logs and retry stop."
+            exit 1
+        fi
+        docker compose stop postgres
+        ;;
+    start|eval)
+        if [[ $action == start ]] && owned_pid api >/dev/null && owned_pid web >/dev/null; then
+            status || { echo "Stop and start this instance to apply pending migrations or configuration."; exit 1; }
+            exit
+        fi
+        check_ports
+        printf '%s\n' "$ports" > "$state/ports"
+        if [[ ! -s $state/db-password ]]; then
+            python3 -c 'import secrets; print(secrets.token_hex(24))' > "$state/db-password"
+            IFS= read -r POSTGRES_PASSWORD < "$state/db-password"
+        fi
+        setup
+        check_model_cache
+        docker compose up -d --wait postgres
+        docker volume inspect --format '{{.CreatedAt}}' "${COMPOSE_PROJECT_NAME}_pgdata" > "$state/volume-created"
+        "$py" -m ingestion.prepare_db
+        if [[ $profile == sample && ! -e $state/seeded ]]; then
+            export REGDELTA_SYNTHETIC_DIR="$state/corpus"
+            seed_count=60
+            if [[ $instance == evaluation ]]; then seed_count=300; fi
+            "$py" -m ingestion.seed --count "$seed_count" --skip-gold
+            touch "$state/seeded"
+        fi
+        if [[ $action == eval ]]; then
+            "$py" -m evaluation.run_eval --label "rd-local-$(date -u +%Y%m%dT%H%M%SZ)" --persist
+            exit
+        fi
+        web_args=()
+        if [[ $profile == synthetic ]]; then
+            (
+                cd frontend
+                env -i PATH="$PATH" HOME="$HOME" VITE_API_BASE=/api \
+                    npm run build -- --outDir "$state/web-dist" --emptyOutDir
+            )
+            web_args=(preview --strictPort --outDir "$state/web-dist")
+        fi
+        (
+            export RD_HOSTED_GROQ_KEY="$rd_groq_key" RD_HOSTED_CLOUDFLARE_TOKEN="$rd_cloudflare_token"
+            launch api backend "$py" run_api.py --host "$API_HOST" --port "$API_PORT"
+        )
+        launch web frontend env -i PATH="$PATH" HOME="$HOME" REGDELTA_DEMO_OWNER="$state" \
+            REGDELTA_API_URL="$REGDELTA_API_URL" REGDELTA_WEB_PORT="$REGDELTA_WEB_PORT" \
+            VITE_API_BASE=/api node node_modules/vite/bin/vite.js "${web_args[@]}"
+        for _ in {1..35}; do
+            if ready=$(status 2>/dev/null); then printf '%s\n' "$ready"; exit; fi
+            sleep 1
+        done
+        status || true
+        echo "Demo readiness failed. See $state/api.log and $state/web.log."
+        exit 1
+        ;;
+    *) echo "Unknown demo command: $action"; exit 2 ;;
+esac

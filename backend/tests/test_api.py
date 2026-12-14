@@ -24,7 +24,7 @@ CYBER_2025 = "SEBI/HO/ITD/ITD-PoD/CIR/P/2025/12"
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://127.0.0.1")
 
 
 # --- health ---------------------------------------------------------------
@@ -34,7 +34,7 @@ def test_health_reports_database_schema_and_provider(client: TestClient, corpus)
     body = client.get("/api/health").json()
     assert body["status"] == "ok"
     assert body["database"] == "up"
-    assert body["schema_revision"] == "0004_evidence_provenance"
+    assert body["schema_revision"] == "0009_document_corrections"
     assert body["provider"] == {
         "name": "deterministic",
         "model": "regdelta-rules-v1",
@@ -88,7 +88,7 @@ def test_circular_detail_offsets_resolve_against_full_text(
         assert text[paragraph["char_start"] : paragraph["char_end"]] == paragraph["text"]
     for obligation in body["obligations"]:
         assert text[obligation["char_start"] : obligation["char_end"]] == obligation["text"]
-        assert obligation["extractor"] == "rules-v2"
+        assert obligation["extractor"] == "rules-v3"
         assert obligation["model_confidence"] is None  # the rules extractor has none
 
 
@@ -100,15 +100,16 @@ def test_circular_detail_carries_provenance(client: TestClient, corpus: SeededCo
     assert body["circular"]["source_url"].startswith("synthetic://")
 
 
-def test_supersession_and_amendment_edges_are_distinguished(
+def test_partial_supersession_and_amendment_edges_are_distinguished(
     client: TestClient, corpus: SeededCorpus
 ) -> None:
     margin = client.get(f"/api/circulars/{corpus.id_of(MARGIN_2024)}").json()
     (edge,) = [s for s in margin["supersessions"] if s["direction"] == "outgoing"]
     assert edge["superseded_circular_id"] == corpus.id_of(MARGIN_2020)
-    assert edge["supersession_type"] == "supersedes"
-    assert edge["removes_from_force"] is True
-    assert edge["effective_date"] == "2024-02-12"
+    assert edge["supersession_type"] == "partial"
+    assert edge["removes_from_force"] is False
+    assert edge["effective_date"] is None
+    assert edge["effective_date_source"] is None
 
     old = client.get(f"/api/circulars/{corpus.id_of(MARGIN_2020)}").json()
     assert [s["direction"] for s in old["supersessions"]] == ["incoming"]
@@ -163,7 +164,7 @@ def test_reranked_search_refuses_an_unrelated_query(client: TestClient, corpus) 
     assert body["top_score"] < body["threshold"]
 
 
-def test_as_of_hides_superseded_circulars_but_not_amended_ones(
+def test_as_of_keeps_partially_superseded_and_amended_circulars(
     client: TestClient, corpus: SeededCorpus
 ) -> None:
     margin = client.post(
@@ -171,9 +172,9 @@ def test_as_of_hides_superseded_circulars_but_not_amended_ones(
         json={"query": "short-collection of margin", "mode": "lexical", "as_of": "2025-06-01"},
     ).json()
     hit_ids = {h["circular_id"] for h in margin["hits"]}
-    assert corpus.id_of(MARGIN_2020) not in hit_ids
+    assert corpus.id_of(MARGIN_2020) in hit_ids
     assert corpus.id_of(MARGIN_2024) in hit_ids
-    assert [e["circular_number"] for e in margin["excluded_by_temporal_filter"]] == [MARGIN_2020]
+    assert margin["excluded_by_temporal_filter"] == []
 
     cyber = client.post(
         "/api/search",
@@ -231,6 +232,9 @@ def test_policy_pack_and_clauses(client: TestClient, corpus: SeededCorpus) -> No
     clauses = client.get(f"/api/policy-packs/{pack['id']}/clauses").json()
     numbers = [c["clause_number"] for c in clauses]
     assert len(numbers) == len(set(numbers)) == pack["clause_count"]
+    route = f"/api/policy-packs/{pack['id']}/clauses"
+    assert client.get(route, params={"number": numbers[0]}).json() == [clauses[0]]
+    assert client.get(route, params={"number": "%"}).json() == []
 
 
 def test_unknown_policy_pack_returns_envelope(client: TestClient, corpus) -> None:
@@ -266,7 +270,7 @@ def test_assessment_without_a_provider_key_is_unavailable_not_broken(
     app.dependency_overrides[get_settings] = lambda: Settings(
         llm_provider="groq", groq_api_key=None
     )
-    response = TestClient(app).post(
+    response = TestClient(app, base_url="http://127.0.0.1").post(
         "/api/assessments",
         json={"circular_id": corpus.id_of(MARGIN_2024), "policy_pack_id": corpus.policy_pack_id},
     )

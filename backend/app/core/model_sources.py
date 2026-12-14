@@ -1,22 +1,9 @@
-"""Where the embedding and reranker models may be loaded from: one Hub id each.
+"""Allow the measured Hub repository and revision for each model role.
 
-sentence-transformers 3.4.1 (CVE-2026-68770) imports custom Python from a
-model directory even with ``trust_remote_code=False``: it treats the
-configured name as a local path whenever ``os.path.exists(name)`` holds,
-relative to the working directory, and loads module code from it. For a
-Hugging Face Hub id at a pinned commit its trust gate does hold. So the only
-accepted sources are the two Hub repositories the evaluation measured, each
-at its pinned commit and in its own role; a name that a local file,
-directory or link shadows is refused; and both loaders pass
-``trust_remote_code=False`` explicitly. Settings check the pair at start-up,
-and the loaders check again immediately before constructing a model.
-
-This is a mitigation, not a patch: the library remains vulnerable until it is
-upgraded (5.6.0). Two assumptions remain. The Hugging Face cache (``HF_HOME``,
-by default ``~/.cache/huggingface``) is trusted as it stands: whoever can
-write to it can change what a pinned revision loads. And a shadowing path
-created between the check and the load, in the instant between them, is not
-caught.
+Sentence Transformers 5.6.0 fixes CVE-2026-68770. Keep the local path
+shadowing guard to enforce provenance. Only safetensors from the official
+Hub or the owner's local cache are used. The named demo loads models offline.
+The Hugging Face cache remains a trust boundary.
 """
 
 from __future__ import annotations
@@ -53,6 +40,10 @@ def checked_source(role: Role, model: str, revision: str) -> str:
     """The Hub id to load now, or ModelSourceError if anything would replace it."""
     if reason := unapproved(role, model, revision):
         raise ModelSourceError(reason)
+    from huggingface_hub import constants
+
+    if constants.ENDPOINT != "https://huggingface.co":
+        raise ModelSourceError("RegDelta models require the official Hugging Face Hub endpoint")
     # The loaders' own test (os.path.exists, relative to the working
     # directory); lexists also catches a link whose target is missing.
     if os.path.lexists(model):

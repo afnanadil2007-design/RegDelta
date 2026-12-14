@@ -1,17 +1,18 @@
-import { useId, useMemo } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useId, useMemo } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { ApiRequestError } from "@/api/client";
 import { GuideHead, Ident, PageHeader, Plate, SyntheticTag } from "@/components/lexicon";
 import { Prose } from "@/components/Prose";
 import { StartAssessment } from "@/components/StartAssessment";
+import { LinkButton } from "@/components/ui/controls";
 import { EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
 import { useCircular } from "@/hooks/queries";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { clip, isSectionHeading, numberPrefix, paragraphLabel } from "@/lib/evidence";
 import { formatDate, formatDateTime, plural } from "@/lib/format";
 import { toBlocks } from "@/lib/prose";
-import { segmentText } from "@/lib/text";
+import { segmentText, type Span } from "@/lib/text";
 import type { CircularDetail as Detail, Obligation, Supersession } from "@/types/api";
 
 const EDGE_VERB: Record<Supersession["supersession_type"], string> = {
@@ -22,11 +23,13 @@ const EDGE_VERB: Record<Supersession["supersession_type"], string> = {
 };
 
 function Side({
+  anchor,
   title,
   first,
   last,
   children,
 }: {
+  anchor?: string;
   title: string;
   first?: string;
   last?: string;
@@ -34,7 +37,11 @@ function Side({
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-3 bg-paper px-4 py-4 sm:px-5">
+    <section
+      id={anchor}
+      aria-labelledby={id}
+      className="flex scroll-mt-16 flex-col gap-3 bg-paper px-4 py-4 sm:px-5"
+    >
       <GuideHead id={id} first={first} title={title} last={last} />
       {children}
     </section>
@@ -43,10 +50,11 @@ function Side({
 
 function ObligationEntry({ obligation, label }: { obligation: Obligation; label: string | null }) {
   const facts = [
-    obligation.actor ? `Subject: ${obligation.actor}` : null,
-    obligation.deadline ? `By: ${obligation.deadline}` : null,
-    obligation.condition ? `When: ${obligation.condition}` : null,
-  ].filter(Boolean);
+    ["Subject", obligation.actor],
+    ["Deadline", obligation.deadline],
+    ["Keep", obligation.retention],
+    ["Condition or exception", obligation.condition],
+  ].filter((fact): fact is [string, string] => Boolean(fact[1]));
   return (
     <li className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-x-2 border-b border-rule py-2 last:border-0">
       <a href={`#para-${obligation.paragraph_id}`} className="guide-words pt-0.5 text-right text-ink">
@@ -54,13 +62,16 @@ function ObligationEntry({ obligation, label }: { obligation: Obligation; label:
       </a>
       <div className="flex flex-col gap-1">
         <p className="font-serif text-base text-ink">{obligation.text}</p>
-        {facts.length ? <p className="text-sm text-ink-soft">{facts.join(" · ")}</p> : null}
-        <p className="text-xs text-ink-soft">
-          Extracted by {obligation.extractor ?? "an unrecorded extractor"}
-          {obligation.model_confidence !== null
-            ? ` · model-stated ${obligation.model_confidence.toFixed(2)}, uncalibrated`
-            : ""}
-        </p>
+        {facts.length ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-sm">
+            {facts.map(([term, value]) => (
+              <div key={term} className="contents">
+                <dt className="text-ink-soft">{term}</dt>
+                <dd className="break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </div>
     </li>
   );
@@ -75,7 +86,7 @@ function SupersessionEntry({ edge }: { edge: Supersession }) {
   const relation = outgoing
     ? `This circular ${verb}`
     : edge.removes_from_force
-      ? "Taken out of force by"
+      ? "Removal claimed by"
       : edge.supersession_type === "amends"
         ? "Amended by"
         : "Partly superseded by";
@@ -93,9 +104,9 @@ function SupersessionEntry({ edge }: { edge: Supersession }) {
       )}
       {otherTitle ? <span className="text-sm">{otherTitle}</span> : null}
       <p className="text-sm text-ink-soft">
-        {edge.removes_from_force
-          ? `The earlier circular is out of force from ${formatDate(edge.effective_date, "an unrecorded date")}.`
-          : "The earlier circular stays in force as amended."}
+        {edge.effective_date_source && edge.effective_date
+          ? `Source records an effective date of ${formatDate(edge.effective_date)}.`
+          : "No source-supported effective date is recorded."}
         {!edge.resolved ? " The reference was not found in the corpus." : ""}
       </p>
       <Link
@@ -108,47 +119,69 @@ function SupersessionEntry({ edge }: { edge: Supersession }) {
   );
 }
 
-function CircularText({ detail }: { detail: Detail }) {
+function CircularText({ detail, evidence }: { detail: Detail; evidence: string | null }) {
   const paragraphs = useMemo(
     () => [...detail.paragraphs].sort((a, b) => a.order_index - b.order_index),
     [detail.paragraphs],
   );
   const labels = paragraphs.map(paragraphLabel).filter(Boolean) as string[];
   const headId = useId();
+  const [start, end] = evidence && /^\d+:\d+$/.test(evidence) ? evidence.split(":").map(Number) : [];
+  const requested = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start < end;
+  const target = requested
+    ? paragraphs.find((paragraph) => start < paragraph.char_end && end > paragraph.char_start)?.id
+    : null;
+  useEffect(() => {
+    if (!target) return;
+    const passage = document.getElementById(`para-${target}`);
+    passage?.focus({ preventScroll: true });
+    passage?.scrollIntoView({ block: "start" });
+  }, [target, start, end]);
+
   return (
     <section aria-labelledby={headId} className="flex min-w-0 flex-col gap-4 bg-paper px-4 py-4 sm:px-6">
       <GuideHead id={headId} first={labels[0]} title="Text" last={labels[labels.length - 1]} />
-      <p className="text-sm text-ink-soft">
+      <p className="mx-auto w-full max-w-[42rem] text-sm text-ink-soft">
         Obligations are underlined with dots. {plural(paragraphs.length, "paragraph")} extracted from{" "}
         {plural(detail.circular.page_count, "page")}
         {detail.circular.vision_page_count ? `, ${detail.circular.vision_page_count} read by OCR` : ""}.
       </p>
-      <div className="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-x-3">
+      <div className="mx-auto grid w-full max-w-[42rem] grid-cols-[2.75rem_minmax(0,1fr)] content-start gap-x-3">
         {paragraphs.map((paragraph) => {
-          const spans = detail.obligations
-            .filter((o) => o.paragraph_id === paragraph.id)
-            .map((o) =>
-              clip(
-                { id: "obligation", start: o.char_start, end: o.char_end },
-                paragraph.char_start,
-                paragraph.char_end,
-              ),
-            )
-            .filter((s): s is NonNullable<typeof s> => s !== null);
+          const sourceSpan = requested
+            ? clip({ id: "quote", start, end }, paragraph.char_start, paragraph.char_end)
+            : null;
+          const spans: Span[] = sourceSpan
+            ? [sourceSpan]
+            : detail.obligations
+                .filter((o) => o.paragraph_id === paragraph.id)
+                .map((o) =>
+                  clip(
+                    { id: "obligation", start: o.char_start, end: o.char_end },
+                    paragraph.char_start,
+                    paragraph.char_end,
+                  ),
+                )
+                .filter((s): s is NonNullable<typeof s> => s !== null);
           const { segments } = segmentText(paragraph.text, paragraph.char_start, spans);
           const heading = isSectionHeading(paragraph);
           return (
-            <div key={paragraph.id} id={`para-${paragraph.id}`} className="contents">
+            <div key={paragraph.id} className="contents">
               <span className="guide-words pt-0.5 text-right text-ink-soft">{paragraphLabel(paragraph)}</span>
-              <div className={heading ? "section-caps scroll-mt-20 pb-1 pt-2" : "doc-text scroll-mt-20 pb-3"}>
-                {heading ? (
+              <div
+                id={`para-${paragraph.id}`}
+                tabIndex={-1}
+                className={heading ? "section-caps scroll-mt-6 pb-1 pt-2" : "doc-text scroll-mt-6 pb-3"}
+              >
+                {heading && !sourceSpan ? (
                   paragraph.text
                 ) : (
                   <Prose
                     blocks={toBlocks(segments, {
-                      stripPrefix: numberPrefix(paragraph),
+                      stripPrefix: sourceSpan ? undefined : numberPrefix(paragraph),
                       // Front matter (letterhead, date, addressees) keeps its lines.
                       keepLines: !paragraph.para_number && !paragraph.heading_path,
+                      leadHeading: true,
                     })}
                   />
                 )}
@@ -164,6 +197,7 @@ function CircularText({ detail }: { detail: Detail }) {
 /** One circular: its text with obligations marked, and everything known about it. */
 export default function CircularDetail() {
   const params = useParams();
+  const [search] = useSearchParams();
   const id = Number(params.circularId);
   const valid = Number.isInteger(id) && id > 0;
   const query = useCircular(valid ? id : null);
@@ -209,38 +243,68 @@ export default function CircularDetail() {
             <span className="font-semibold text-ink break-words">
               <Ident value={circular.circular_number} />
             </span>
-            <span>{circular.department ?? "No department"}</span>
-            <span>Issued {formatDate(circular.issue_date)}</span>
+            {circular.department ? <span>{circular.department}</span> : null}
+            <span>
+              {circular.issue_date ? `Issued ${formatDate(circular.issue_date)}` : "Issue date not confirmed"}
+            </span>
+            {circular.effective_from && <span>Effective {formatDate(circular.effective_from)}</span>}
+            {circular.previous_circular_id && <span>Version {circular.source_version ?? 1}</span>}
+            {circular.archived && <span className="font-semibold">Archived</span>}
             {circular.is_synthetic ? <SyntheticTag>Synthetic circular</SyntheticTag> : null}
           </span>
         }
         actions={
-          circular.source_url && !circular.is_synthetic ? (
-            <a
-              href={circular.source_url}
-              className="text-sm font-semibold text-ink"
-              rel="noreferrer"
-              target="_blank"
-            >
-              Source document
+          <>
+            {detail.library_document_id && (
+              <LinkButton to={`/documents/uploads/${detail.library_document_id}?edit=1`}>
+                Edit details
+              </LinkButton>
+            )}
+            {circular.previous_circular_id && (
+              <LinkButton to={`/circulars/${circular.previous_circular_id}`}>
+                Previous source version
+              </LinkButton>
+            )}
+            {/* Below lg the assessment panel follows the whole text. */}
+            <a href="#assess" className="inline-flex min-h-10 items-center font-semibold lg:hidden">
+              Compare with your policy
             </a>
-          ) : undefined
+            <LinkButton
+              to={`/ask?${new URLSearchParams({ q: `What does ${circular.circular_number} require?`, circular: String(circular.id) })}`}
+            >
+              Ask about this circular
+            </LinkButton>
+            {circular.source_url?.startsWith("https://") && !circular.is_synthetic ? (
+              <a
+                href={circular.source_url}
+                className="text-sm font-semibold text-ink"
+                rel="noreferrer"
+                target="_blank"
+              >
+                Source document
+              </a>
+            ) : null}
+          </>
         }
       />
       {incoming.some((s) => s.removes_from_force && s.resolved) ? (
         <Plate tone="conflict">
           <p className="text-base text-ink">
-            <span className="font-semibold">No longer in force.</span> A later circular superseded or
-            rescinded it; see the relationships below.
+            <span className="font-semibold">A later source claims removal.</span> Check the date-specific
+            evidence and related circulars.
           </p>
         </Plate>
       ) : null}
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px] wide:grid-cols-[minmax(0,1fr)_420px]">
-        <CircularText detail={detail} />
+        <CircularText detail={detail} evidence={search.get("evidence")} />
         <div className="flex flex-col gap-5">
-          <Side title="Assess">
-            <StartAssessment circularId={circular.id} obligationCount={detail.obligations.length} />
+          <Side title="Assess" anchor="assess">
+            <StartAssessment
+              circular={circular}
+              obligationCount={detail.obligations.length}
+              documentId={detail.library_document_id}
+            />
           </Side>
           <Side
             title="Obligations"
@@ -326,6 +390,13 @@ export default function CircularDetail() {
               <dt className="text-ink-soft">SHA-256</dt>
               <dd className="break-words" title={detail.provenance.checksum ?? undefined}>
                 {detail.provenance.checksum ?? "Not recorded"}
+              </dd>
+              <dt className="text-ink-soft">Obligations</dt>
+              <dd className="break-words">
+                Read by{" "}
+                {[...new Set(detail.obligations.map((o) => o.extractor ?? "an unrecorded extractor"))].join(
+                  ", ",
+                ) || "no extractor"}
               </dd>
               <dt className="text-ink-soft">Ingested</dt>
               <dd>{formatDateTime(detail.provenance.ingested_at)}</dd>

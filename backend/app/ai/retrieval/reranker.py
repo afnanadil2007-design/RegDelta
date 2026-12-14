@@ -5,7 +5,7 @@ relevance that a bi-encoder's independent embeddings cannot. It is far too
 slow to run over the corpus, which is why it only ever sees the fused top-N.
 
 ``CrossEncoder.predict`` already applies the model's own activation — for this
-single-label model (sentence-transformers 3.x) that is a sigmoid — so scores
+single-label model that is a sigmoid — so scores
 land in (0, 1) and ``RELEVANCE_THRESHOLD`` is expressed on that scale. They
 are *not* calibrated probabilities: no calibration was measured, and the
 threshold was chosen on the synthetic corpus.
@@ -19,7 +19,9 @@ the refusal suite measured a 0.000 correct-refusal rate.
 
 from __future__ import annotations
 
+import asyncio
 import threading
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
@@ -28,6 +30,7 @@ from app.core.model_sources import checked_source
 
 if TYPE_CHECKING:
     from sentence_transformers import CrossEncoder
+    from sentence_transformers.base.modality_types import PairInput
 
 log = get_logger("app.ai.retrieval.reranker")
 
@@ -51,6 +54,11 @@ _reranker_lock = threading.Lock()
 # — concurrent scoring raises "Already borrowed" from its Rust core. The lock is
 # held inside the worker thread, so the event loop stays free either way.
 _predict_lock = threading.Lock()
+
+
+def model_is_loaded() -> bool:
+    """Report in-process readiness without initializing the model."""
+    return _reranker is not None
 
 
 def get_reranker() -> CrossEncoder:
@@ -87,29 +95,92 @@ def get_reranker() -> CrossEncoder:
                     ),
                     revision=settings.reranker_model_revision,
                     trust_remote_code=False,
+                    token=False,
+                    model_kwargs={"use_safetensors": True},
                     device="cpu",
                     max_length=_MAX_LENGTH,
                 )
     return _reranker
 
 
-def rerank(query: str, passages: list[tuple[int, str]]) -> list[tuple[int, float]]:
+def rerank(
+    query: str,
+    passages: list[tuple[int, str]],
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[tuple[int, float]]:
     """Score (chunk_id, text) pairs against the query, best first.
 
     Returns (chunk_id, score) where score is the model's sigmoid output in
     (0, 1), on the same scale as ``RELEVANCE_THRESHOLD``.
     """
-    if not passages:
-        return []
+    return rerank_many([(query, passages)], cancelled=cancelled)[0]
 
-    model = get_reranker()
-    order = list(range(len(passages)))
+
+async def rerank_search(
+    query: str, passages: list[tuple[int, str]], cancelled: Callable[[], bool] | None
+) -> list[tuple[int, float]]:
+    """Yield the cross-encoder lane between batches without pruning candidates."""
+    from app.ai.retrieval.execution import run_reranker
+
+    texts: dict[str, int] = {}
+    for passage_id, content in passages:
+        texts.setdefault(content, passage_id)
+    work = [(passage_id, content) for content, passage_id in texts.items()]
+    scores: dict[int, float] = {}
+    for start in range(0, len(work), _BATCH_SIZE):
+        scores.update(
+            await run_reranker(
+                rerank, query, work[start : start + _BATCH_SIZE], cancelled=cancelled
+            )
+        )
+        if cancelled is not None and cancelled():
+            raise asyncio.CancelledError
+    return sorted(
+        ((passage_id, scores[texts[content]]) for passage_id, content in passages),
+        key=lambda pair: (-pair[1], pair[0]),
+    )
+
+
+def rerank_many(
+    requests: list[tuple[str, list[tuple[int, str]]]],
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[list[tuple[int, float]]]:
+    """Score distinct query-text pairs in one batch and keep each request's ids."""
+    order = list(
+        dict.fromkeys((query, text) for query, passages in requests for _, text in passages)
+    )
+    if not order or (cancelled is not None and cancelled()):
+        return [[] for _ in requests]
     if SORT_BY_LENGTH:
-        order.sort(key=lambda i: len(passages[i][1]))
-    pairs = [[query, passages[i][1]] for i in order]
+        order.sort(key=lambda pair: len(pair[1]))
+    model = get_reranker()
+    pairs: list[PairInput] = [[query, text] for query, text in order]
+    scores: Iterable[float]
     with _predict_lock:
-        scores = model.predict(pairs, batch_size=_BATCH_SIZE, show_progress_bar=False)
+        if cancelled is None:
+            scores = model.predict(pairs, batch_size=_BATCH_SIZE, show_progress_bar=False)
+        else:
+            batch_scores: list[float] = []
+            for start in range(0, len(pairs), _BATCH_SIZE):
+                if cancelled():
+                    return [[] for _ in requests]
+                batch_scores.extend(
+                    model.predict(
+                        pairs[start : start + _BATCH_SIZE],
+                        batch_size=_BATCH_SIZE,
+                        show_progress_bar=False,
+                    )
+                )
+            if cancelled():
+                return [[] for _ in requests]
+            scores = batch_scores
 
-    scored = [(passages[i][0], float(score)) for i, score in zip(order, scores, strict=True)]
-    scored.sort(key=lambda pair: (-pair[1], pair[0]))
-    return scored
+    score_by_pair = dict(zip(order, map(float, scores), strict=True))
+    ranked: list[list[tuple[int, float]]] = []
+    for query, passages in requests:
+        scored = [(passage_id, score_by_pair[query, text]) for passage_id, text in passages]
+        scored.sort(key=lambda pair: (-pair[1], pair[0]))
+        ranked.append(scored)
+    return ranked

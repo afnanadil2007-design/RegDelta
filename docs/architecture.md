@@ -1,261 +1,180 @@
 # Architecture
 
-## What the system does
+RegDelta compares a dated circular with a particular version of an internal
+policy manual, and records a person's decision against the passages behind each
+finding.
 
-Ingest SEBI circulars → extract obligations with verifiable source spans →
-map each obligation onto an internal policy pack → produce cited findings an
-analyst accepts or rejects. Point-in-time queries respect supersession. Every
-retrieval decision is measured against a gold set mined from the corpus.
-
-## Layering
-
-Strict, one direction only:
-
-```
-routers/       HTTP only — Pydantic in, Pydantic out, zero business logic
-   ↓
-services/      orchestration: ingestion, citation graph, policy pack, assessment
-   ↓
-ai/            all model and retrieval logic
-   ↓
-repositories/  all SQL — no raw SQL exists outside this layer
-   ↓
-db/            models, session, migrations
+```mermaid
+flowchart LR
+    Browser[React web app] -->|/api on loopback| API[FastAPI]
+    MCP[MCP client] -->|STDIO| Server[MCP server]
+    Server --> API
+    Server --> DB
+    API --> DB[(PostgreSQL + pgvector)]
+    API --> Models[Local embedding and reranking models]
+    API -. approved excerpts only .-> Provider[Hosted model]
 ```
 
-Two rules that are enforced rather than encouraged:
+One Python process serves the API. The web app is static and proxies `/api`.
+PostgreSQL holds documents, offsets, vectors, assessments, decisions and saved
+reports.
 
-- **No AI calls from routers.** A router that wants a model answer calls a
-  service.
-- **All LLM and vision calls go through `app/ai/gateway.py`.** No other module
-  constructs a provider client. The gateway owns provider selection, model
-  pinning, bounded concurrency, retries with exponential backoff, token
-  counting, cost accounting, and per-call structured logging carrying the
-  `run_id`. Three providers are wired: **deterministic** (the default: a
-  rule-based judge, labelled as such everywhere it appears, that makes no
-  network call and costs nothing), **Groq** (via its OpenAI-compatible
-  endpoint) and **Anthropic**. The nodes stay provider-agnostic; request
-  translation, structured-output shaping and error mapping live in the
-  gateway. Cost is a *list-price estimate* from token counts, not a bill; a
-  model missing from the price table reports its cost as unknown, never as
-  zero. A missing key is reported by `/api/health` and refused by
-  `POST /api/assessments` with a 503 naming the variable to set.
+## From PDF to indexed document
 
-## Data flow
-
-```
-PDF ──pymupdf──▶ pages + quality score
-                     │
-        quality < threshold OR table-dominant
-                     │yes                        │no
-                     ▼                           ▼
-              render 200dpi PNG            embedded text
-              → vision model
-                     └────────────┬────────────┘
-                                  ▼
-                       normalise → paragraphs
-                                  ▼
-                    full_text built FROM paragraphs   ← the offset contract
-                                  ▼
-                    chunks (whole paragraphs only)
-                                  ▼
-                    embeddings (bge-small, 384-d)
+```mermaid
+flowchart LR
+    U[Upload] --> W[Parse in a limited subprocess]
+    W --> S[Suggest title, number, issuer, dates]
+    S --> C[You confirm or correct]
+    C --> P[Paragraphs and full text]
+    P --> O[Obligations or policy clauses]
+    P --> E[Embeddings]
 ```
 
-### The offset contract
+The parser reads selectable text only. Suggestions come from patterns in the
+first page and are labelled as suggestions; nothing is indexed until you
+confirm. A missing issue date stays missing. You can add or fix details later,
+and each correction is kept with the old value.
 
-`circulars.full_text` is the single normalised text of a circular. It is
-**derived from** its paragraphs — each paragraph's text is appended to a buffer
-and its `char_start`/`char_end` recorded as it goes — so
+### The offset rule
 
+A circular's `full_text` is built by joining its paragraphs, recording where
+each one starts and ends:
+
+```text
+full_text[paragraph.char_start : paragraph.char_end] == paragraph.text
 ```
-full_text[p.char_start:p.char_end] == p.text
-```
 
-is true *by construction*, not by bookkeeping that can drift. Every downstream
-span — chunks, citations, obligations, finding evidence — is an offset pair
-into that same string. An integration test asserts the invariant against the
-database, not just in memory.
+Every later reference (obligation, citation, finding) is a pair of offsets into
+that text, so a quotation can be checked by slicing the string.
 
-This is what makes "cited and verifiable" mean something: a finding's evidence
-is not a quote the model produced, it is a range that resolves in the source.
+## Time
+
+A circular is used for a given date only if it had been issued and was in force:
+not yet superseded or rescinded, and past its effective date. A policy manual
+must be within its own effective period, and only one version of a manual can
+be chosen. When a date is unknown, RegDelta says so and does not fill one in.
+
+A supersession link removes a source only when the replacing circular ties it to
+a date: a stated one, "the date of this circular" or "with immediate effect". The
+last two take the issue date. Other links are kept for reading but not applied.
 
 ## Retrieval
 
-```
-query
-  ├─▶ dense   (pgvector cosine, HNSW)  ─┐
-  │                                     ├─ RRF (k=60, ranks only) ─▶ top 50
-  └─▶ lexical (tsvector, ts_rank_cd)   ─┘                              │
-                                                                       ▼
-                                                        cross-encoder rerank
-                                                                       ▼
-                                                        top 8 → threshold
-                                                                       ▼
-                                              hits, or an explicit refusal
+```mermaid
+flowchart LR
+    Q[Query] --> D[Dense: pgvector cosine]
+    Q --> L[Lexical: PostgreSQL full text]
+    D --> F[Reciprocal Rank Fusion]
+    L --> F
+    F --> R[Cross-encoder rerank]
+    R --> K[Top results or a refusal]
 ```
 
-Both retrievers apply the *same* metadata and `as_of` filter, so fusion
-compares like with like. RRF uses ranks only: pgvector distances and
-`ts_rank_cd` values are on incomparable scales, and any weighted-sum
-normalisation would need recalibrating as the corpus changes.
+Both searches apply the same date and metadata filters before ranking. Fusion
+uses ranks, because cosine distances and `ts_rank_cd` scores are not on
+comparable scales. Reranking is slow on a CPU, so the search page defaults to
+hybrid without it. In reranked mode a best score under the threshold is reported
+as a refusal.
 
-In the reranked mode, a best cross-encoder score below `RELEVANCE_THRESHOLD`
-(0.35) returns `below_threshold=True` with no hits. Callers must treat that as
-a refusal; the API returns it as `refused` with the threshold and the top
-score, and the UI shows it as one. The threshold applies to the reranked mode
-only: cosine, `ts_rank_cd` and RRF scores are on scales it does not describe.
-The cross-encoder's sigmoid output is a score in 0..1, not a calibrated
-probability. Evaluation passes `apply_threshold=False` to measure ranking and
-refusal from the same run.
+## Assessment
 
-The `mode` parameter (`dense` | `lexical` | `hybrid` | `hybrid_rerank`) exists
-so the evaluation harness and the UI traverse **identical code**. An ablation
-measuring a parallel implementation would measure the harness, not the product.
+A LangGraph graph with three nodes runs each assessment.
 
-Reranking scores `RETRIEVE_TOP_N` (50) passages with the cross-encoder in a
-worker thread, one search at a time (the tokenizer is not thread-safe): about
-a minute per search on the evaluation laptop. The UI defaults to Hybrid and
-shows a clock and Cancel for the reranked mode. Cancel only stops the browser
-waiting; the thread cannot be interrupted and finishes. So the search service
-shares identical reranked searches: one already running is joined rather than
-started again behind it, and a finished one is reused for five minutes
-(`app/services/search.py`). The evaluation calls the pipeline directly and is
-never served from that cache.
-
-### Point-in-time filtering
-
-`as_of` excludes any chunk whose circular is taken out of force by a resolved
-*supersedes* or *rescinds* edge effective on or before that date, and
-restricts results to circulars issued by that date. An *amends* edge does not
-remove anything: an amended circular stays in force as amended. An edge with
-no recorded effective date is not applied, and the Point in time page says so
-rather than guessing a date.
-
-Reporting *what was hidden* takes a second query, and the reason is worth
-stating because the obvious implementation is silently wrong: the retrievers
-already apply the temporal predicate in SQL, so asking which of their results
-were excluded always answers "none". `_temporal_exclusions` therefore re-runs
-retrieval with the supersession predicate removed (keeping every other filter,
-and skipping the reranker — the banner needs to say results were hidden, not
-rank them), then asks which of those candidates are superseded. Those ids come
-back in `excluded_by_temporal_filter`, and the UI shows a banner rather than
-silently returning less.
-
-## The agent
-
-```
-plan_assessment ──(Send per obligation)──▶ assess_obligation ──▶ synthesize_memo
-                                                  │
-                                     retrieve_clauses
-                                          → judge_impact ◀──┐
-                                          → verify_grounding┘ (≤ MAX_VERIFICATION_RETRIES)
+```mermaid
+flowchart TD
+    Plan[plan_assessment: load obligations] -->|one branch each| Assess[assess_obligation: rank clauses]
+    Assess --> Memo[synthesize_memo]
 ```
 
-The fan-out is a conditional edge returning a list of `Send(...)`, one per
-obligation, because obligations are independent — assessing one tells you
-nothing about the next. `findings` is `Annotated[list, operator.add]` because
-those workers write the same state key concurrently; without the reducer the
-last writer would silently win.
+For each obligation the worker shortlists clauses from the chosen manuals,
+reranks them, and adds neighbouring and cross-referenced clauses so that an
+exception next to a rule is not lost. What happens next depends on the mode.
 
-`judge_impact` must emit a Pydantic-validated `JudgedImpact`. A schema
-violation gets one repair attempt with the validation error fed back, then
-counts as a failed task. `verify_grounding` re-resolves both quoted spans
-against the source. Each finding records one of three quote states, kept
-apart from the verdict itself:
+A reranker score below 0.35 means "probably not relevant". Search and Ask refuse
+such results. In an assessment, rule-based comparison records an evidence gap
+without judging, while AI Auto still shows the model the closest clause, because
+a manual often words the same duty very differently. The checks then count a
+clause as support only if it shares at least two subject words with the
+requirement, and otherwise record an evidence gap. That is a word test and can
+be wrong in either direction, which is one reason every finding is reviewed.
 
-- `VERIFIED`: both quotes were found verbatim; offsets point at them. This
-  proves the quoted text exists, not that the interpretation is right.
-- `FAILED`: a quote was not found within the retry budget. The finding is
-  stored, never shown as verified, with the reason and the quote that could
-  not be located (`unlocated_quote`), and no guessed offset.
-- `NOT_APPLICABLE`: retrieval found no clause above the threshold, so nothing
-  was judged and no score is recorded.
+- **Rule-based comparison** judges each obligation and clause pair with local
+  text rules. It is a demonstration and is labelled as not AI.
+- **AI Auto** groups up to four obligations with their clauses into one request
+  and asks the hosted model for structured findings. Capacity is reserved in a
+  local ledger before anything is sent.
 
-Hard limits, all enforced and all configured:
+The model's output is a proposal. `validate_compact` accepts a finding only if
+its citations refer to passages that were sent, then `claims.py` compares what
+the prose says about actors, periods, triggers, exceptions and listed items with
+those passages. Wording the sources contradict is dropped and reported; the
+summary falls back to the checked facts.
 
-| Limit | Setting | Behaviour |
-|---|---|---|
-| Verification retries | `MAX_VERIFICATION_RETRIES` | store the finding as `FAILED` |
-| Model calls per run | `MAX_ASSESSMENT_CALLS` | checked before every call; mark `CAPPED`, keep findings |
-| Tokens per run | `MAX_ASSESSMENT_TOKENS` | checked before every call; mark `CAPPED`, keep findings |
-| Wall clock | `ASSESSMENT_TIMEOUT_SECONDS` | mark `CAPPED` with a stored reason, keep findings |
-| Concurrent calls (process) | `LLM_MAX_CONCURRENCY` | a semaphore in the gateway |
+| Finding label | Meaning |
+| --- | --- |
+| Already covered | The cited clause meets or exceeds the requirement |
+| Modified | The clause addresses it but the details differ |
+| Conflict | The clause points the other way |
+| New requirement | Nothing in the earlier sources asked for this |
+| Evidence gap | No supporting clause in the passages reviewed; confirm before acting |
 
-Workers persist their own findings as they finish, so a cap or timeout keeps
-completed work. A second launch of the same circular and manual while one is
-running is refused (409, with the running run's id) under an advisory lock,
-and runs left `RUNNING` by a dead process are marked `FAILED` at startup.
+A run stops at its call, token or time limit and keeps what it finished. A
+second run for the same scope is refused while one is active, and a run left
+unfinished by a restart is marked failed at the next start.
 
-### The live trace
+An AI Auto run counts as complete only when every requirement was assessed. A
+failed or capped run can be resumed from its page, up to three times. Resume
+keeps the checked findings and assesses only the rest. Nothing retries on its
+own, so a failing provider can't use up the daily allowance.
 
-`GET /api/assessments/{run_id}/stream` is Server-Sent Events. Every connection
-(and reconnection) starts with a `snapshot` of the whole trace; afterwards a
-`step` event is sent whenever a step is created *or changes*, keyed by its
-sequence number, so the client upserts rather than appends and a replayed or
-duplicated event is harmless. The stream ends with `done` (terminal status),
-`timeout`, or `error`; events carry increasing ids and a retry hint. The
-client (`frontend/src/hooks/traceReducer.ts`) counts and ignores malformed
-payloads and refreshes the stored run when the stream ends.
+## Ask
 
-Every node execution is persisted to `agent_steps` with inputs, outputs,
-tokens, and latency. That table is a product feature — it drives the live
-timeline and the per-node cost breakdown — not debug logging.
+Ask retrieves circular passages and clauses from the manuals in force on the
+chosen date, the same set an assessment may use.
 
-Because obligations fan out concurrently, step numbers cannot be derived from
-`MAX(agent_steps.seq)+1`: concurrent workers would read the same max and collide
-on the `uq_agent_step_seq` unique constraint. Each step instead claims its number
-with an atomic `UPDATE agent_runs SET next_step_seq = next_step_seq + 1 …
-RETURNING` (see `AgentRunRepository.allocate_seq`), which serialises allocation
-on the run row while leaving the actual work concurrent. The unique constraint
-stays in place as a database-level safety net.
+One kind of question is answered without a model. "What must we change to
+comply?" takes the circular's requirements (up to twelve), finds manual clauses
+for each, and writes one line per requirement from the two documents' wording,
+with their exceptions. A figure is ranked only when both sentences put the same
+kind of limit on the same action. Otherwise the line says to check the wording.
 
-## Security
+Other questions go to the hosted model with the retrieved passages. The same
+source checks apply to its answer. If the wording goes beyond the passages, the
+answer quotes the sources instead.
 
-**The agent has no external-action tools.** Its only capability is read-only
-retrieval over the local corpus and the policy pack. There is nothing a prompt
-injection embedded in a circular could make the system *do*: no HTTP client, no
-filesystem write, no email, no shell. The worst case for a malicious circular
-is a wrong finding shown to an analyst who accepts or rejects it — and whose
-evidence spans must still resolve against the source text.
+## Review and reports
 
-Supporting measures:
+A decision, note, proposed wording and action owner belong to a finding and
+carry a revision number, so two tabs cannot silently overwrite each other. A
+report is rendered on the server from the saved state and stored as an immutable
+revision.
 
-- Retrieved document text is always delimited and labelled as data, with an
-  explicit instruction that content inside the markers is never an instruction.
-- All SQL is parameterised; raw SQL exists only in `repositories/`.
-- No secrets in code. `.env` is gitignored; `.env.example` lists every variable
-  with no values. Provider keys are `SecretStr` and never appear in reprs or
-  logs.
-- The API binds to `127.0.0.1` by default and Docker Compose publishes every
-  port on loopback only; CORS allows the local web origin with GET and POST.
-- Errors leave the API as one envelope (`{error: {code, message, detail}}`);
-  unexpected exceptions are logged server-side and reach clients as a generic
-  message.
+## MCP
 
-**There is no authentication.** This is a deliberate scope decision for a
-single-user local tool, not an oversight. Adding auth would mean users,
-sessions, and an authorisation model on findings — none of which this product
-needs. It is stated here and in the README so nobody deploys it assuming
-otherwise.
+The MCP server exposes search, documents, assessment and export tools to an AI
+client. In this mode the client's own model does the reasoning:
+`prepare_assessment` returns a signed bundle of obligations and sources,
+`search_policy_evidence` returns clauses inside that scope, and
+`submit_assessment` runs the same validation as the hosted path before saving.
+`preview_policy_evidence` takes requirements the client read from an attached
+file and saves nothing. Every write asks for confirmation, and the optional
+public endpoint has no write tools. See [mcp.md](mcp.md) for the tools and
+[security.md](security.md) for the boundaries.
 
-## Components and why each exists
+## Where to look
 
-| Component | Why |
-|---|---|
-| `ai/gateway.py` | one chokepoint for cost, retries, concurrency, and provider swap |
-| `ai/deterministic.py` | the rule-based demo judge behind the gateway |
-| `ai/graph/budget.py` | the per-run call and token budget, checked before each call |
-| `services/assessment_stream.py` | the snapshot-then-upsert SSE protocol |
-| `ai/extraction/pdf.py` | decides text vs vision per page; vision is expensive |
-| `ai/extraction/segment.py` | establishes the offset contract |
-| `ai/extraction/chunking.py` | retrieval units that never split a paragraph |
-| `ai/extraction/citations.py` | regex-first resolution; LLM only for ambiguity |
-| `ai/extraction/spans.py` | quote → offsets, the primitive grounding rests on |
-| `ai/retrieval/fusion.py` | RRF; ranks only, no score calibration |
-| `ai/retrieval/pipeline.py` | the one retrieval path, shared by UI and eval |
-| `ai/graph/` | the assessment control flow and its tracing |
-| `repositories/search.py` | the only place retrieval SQL lives |
-| `evaluation/` | gold set, query manifest, metrics, ablation, provenance, annotation workflow |
-| `frontend/` | the analyst workspace; its design system is recorded in `DESIGN.md` |
-| `mcp_server/` | exposes retrieval to any MCP client without integration code |
+| Concern | Code |
+| --- | --- |
+| Upload, review, correction | `backend/app/services/document_library.py` |
+| Extraction | `backend/app/ai/extraction/` |
+| Retrieval | `backend/app/ai/retrieval/`, `backend/app/repositories/search.py` |
+| Assessment graph | `backend/app/ai/graph/` |
+| Source checks | `backend/app/ai/verification/` |
+| Provider calls and limits | `backend/app/ai/gateway.py`, `hosted_dispatch.py`, `hosted_ledger.py` |
+| Ask | `backend/app/routers/workspace.py` |
+| Reports | `backend/app/services/report.py` |
+| MCP | `mcp_server/` |
+| Web app | `frontend/src/` |
+
+Design decisions are recorded in [decisions/](decisions/).

@@ -62,7 +62,7 @@ async def run_refusal() -> tuple[refusal_metrics.RefusalMetrics | None, str]:
                 session,
                 case.query,
                 mode=RetrievalMode.HYBRID_RERANK,
-                filters=SearchFilters(),
+                filters=SearchFilters(include_out_of_force=True),
             )
             outcomes.append(
                 refusal_metrics.RefusalOutcome(

@@ -1,28 +1,8 @@
-"""The single chokepoint for every LLM and vision call in RegDelta.
+"""Local rule comparison and the entry point to authorized hosted inference.
 
-No other module may instantiate a provider client. This one owns provider
-selection, model pinning, retries with exponential backoff, a bound on
-concurrent calls, token counting, cost accounting, and per-call structured
-logging carrying the run_id.
-
-Three providers are wired:
-
-* ``deterministic`` — the rule-based stand-in in ``app.ai.deterministic``: no
-  network, no key, no cost. The default; used by the synthetic demo and tests.
-* ``groq`` — Groq's OpenAI-compatible endpoint, driven through the ``openai``
-  client with ``base_url`` pointed at Groq.
-* ``anthropic`` — the Messages API with ``output_config`` (effort +
-  ``json_schema`` structured output) and native vision blocks.
-
-The LangGraph nodes never see any of this — they call ``complete`` /
-``complete_vision`` and receive a provider-agnostic :class:`LLMResponse`. All
-provider-specific request translation, structured-output shaping, and error
-mapping live here.
-
-Retry policy lives here rather than in the provider SDK: both SDKs retry
-transient failures on their own, so each is configured with ``max_retries=0``
-and this module applies one uniform policy — otherwise the effective retry
-count would be the product of the two.
+``complete`` and ``complete_vision`` preserve the historical call contract. Their
+Groq and Anthropic adapters support fixture replay only. ``complete_hosted``
+accepts explicit evidence scope and uses the pinned adapters and shared ledger.
 """
 
 from __future__ import annotations
@@ -30,8 +10,10 @@ from __future__ import annotations
 import base64
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal
 
 from tenacity import (
     RetryError,
@@ -46,6 +28,17 @@ from app.ai.pricing import estimate_cost_usd
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 
+if TYPE_CHECKING:
+    from app.ai.hosted_dispatch import (
+        AnalysisRequest,
+        AnalysisResult,
+        BudgetStage,
+        Output,
+        ProviderPreference,
+        RunBudget,
+    )
+    from app.ai.hosted_profile import Classification
+
 log = get_logger("app.ai.gateway")
 
 # Stable machine codes so the API can distinguish failure modes without parsing
@@ -53,6 +46,7 @@ log = get_logger("app.ai.gateway")
 # detail stays in the logs.
 ErrorCode = Literal[
     "missing_api_key",
+    "authorization_required",
     "invalid_api_key",
     "rate_limited",
     "timeout",
@@ -65,6 +59,7 @@ ErrorCode = Literal[
 
 _HUMAN_MESSAGE: dict[str, str] = {
     "missing_api_key": "The LLM provider API key is not configured.",
+    "authorization_required": "AI Auto requires an authorized RegDelta profile and evidence scope.",
     "invalid_api_key": "The LLM provider rejected the API key.",
     "rate_limited": "The LLM provider is rate limiting requests.",
     "timeout": "The LLM provider did not respond in time.",
@@ -182,7 +177,15 @@ def _openai_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            cleaned = {k: walk(v) for k, v in node.items() if k not in _UNSUPPORTED_STRICT_KEYS}
+            cleaned = {
+                key: (
+                    {name: walk(field) for name, field in value.items()}
+                    if key in ("properties", "$defs")
+                    else walk(value)
+                )
+                for key, value in node.items()
+                if key not in _UNSUPPORTED_STRICT_KEYS
+            }
             if cleaned.get("type") == "object":
                 cleaned["additionalProperties"] = False
                 props = cleaned.get("properties")
@@ -201,14 +204,7 @@ class LLMGateway:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-        self._client: Any = None
-        # One gateway is shared across the graph's concurrent obligation workers,
-        # which build the client from several threads at once. Without this lock
-        # the lazy init below races: threads each construct a client (leaking
-        # httpx pools) and can observe a half-assigned one, surfacing as spurious
-        # connection errors. Double-checked locking builds it exactly once.
-        self._client_lock = threading.Lock()
-        # Bounds concurrent provider calls across the graph's worker threads.
+        # Keep the historical fixture adapters bounded across graph workers.
         self._call_slots = threading.BoundedSemaphore(self.settings.llm_max_concurrency)
 
     @property
@@ -220,51 +216,79 @@ class LLMGateway:
         """The model recorded on runs this gateway serves."""
         return self.settings.effective_model
 
-    def _http_timeout(self) -> Any:
-        """Generous timeout: the default 5s connect is too tight under the CPU
-        contention of concurrent CPU reranking running alongside these calls."""
-        import httpx
-
-        return httpx.Timeout(self.settings.llm_request_timeout_seconds, connect=30.0)
-
     # --- provider wiring -------------------------------------------------
 
     def _anthropic(self) -> Any:
-        """Lazily build the Anthropic client (import cost is non-trivial)."""
-        if self._client is None:
-            with self._client_lock:
-                if self._client is None:
-                    import anthropic
-
-                    key = self.settings.anthropic_api_key
-                    if key is None or not key.get_secret_value():
-                        raise GatewayError("ANTHROPIC_API_KEY is not set.", code="missing_api_key")
-                    self._client = anthropic.Anthropic(
-                        api_key=key.get_secret_value(),
-                        max_retries=0,  # this module owns retries; see module docstring
-                        timeout=self._http_timeout(),
-                    )
-        return self._client
+        """Retain the historical adapter shape for fixture replay."""
+        raise GatewayError(
+            "The historical Anthropic adapter cannot authorize evidence.",
+            code="authorization_required",
+        )
 
     def _groq(self) -> Any:
-        """Lazily build the OpenAI client pointed at Groq's endpoint."""
-        if self._client is None:
-            with self._client_lock:
-                if self._client is None:
-                    from openai import OpenAI
-
-                    key = self.settings.groq_api_key
-                    if key is None or not key.get_secret_value():
-                        raise GatewayError("GROQ_API_KEY is not set.", code="missing_api_key")
-                    self._client = OpenAI(
-                        api_key=key.get_secret_value(),
-                        base_url=self.settings.groq_base_url,
-                        max_retries=0,  # this module owns retries; see module docstring
-                        timeout=self._http_timeout(),
-                    )
-        return self._client
+        """Retain the historical adapter shape for fixture replay."""
+        key = self.settings.groq_api_key
+        if key is None or not key.get_secret_value().strip():
+            raise GatewayError("GROQ_API_KEY is not set.", code="missing_api_key")
+        raise GatewayError(
+            "The historical Groq adapter cannot authorize evidence.",
+            code="authorization_required",
+        )
 
     # --- public API ------------------------------------------------------
+
+    def complete_hosted(
+        self,
+        request: AnalysisRequest[Output],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        budget: RunBudget | None = None,
+    ) -> AnalysisResult[Output]:
+        from app.ai.hosted_dispatch import run_hosted
+        from app.services.hosted_mode import hold_dispatch_permission
+
+        return run_hosted(
+            self.settings,
+            request,
+            cancelled=cancelled,
+            budget=budget,
+            dispatch_guard=lambda: hold_dispatch_permission(self.settings, request.source_ids),
+        )
+
+    def reserve_hosted_run(
+        self,
+        run_id: str,
+        scope: str,
+        classifications: frozenset[Classification],
+        stages: tuple[BudgetStage, ...],
+        *,
+        allow_fallback: bool = False,
+        preferred_provider: ProviderPreference = "auto",
+        deadline: datetime | None = None,
+    ) -> RunBudget:
+        from app.ai.hosted_dispatch import reserve_run
+
+        return reserve_run(
+            self.settings,
+            run_id,
+            scope,
+            classifications,
+            stages,
+            allow_fallback=allow_fallback,
+            preferred_provider=preferred_provider,
+            deadline=deadline,
+        )
+
+    @staticmethod
+    def release_hosted_run(budget: RunBudget) -> None:
+        from app.ai.hosted_dispatch import release_run
+
+        release_run(budget)
+
+    def hosted_status(self, scope: str) -> list[dict[str, object]]:
+        from app.ai.hosted_dispatch import hosted_status
+
+        return hosted_status(self.settings, scope)
 
     def complete(
         self,

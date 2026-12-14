@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     # Loopback by default: the API has no authentication and can spend money on
     # model calls, so it is a local tool. The container sets 0.0.0.0 itself.
     api_host: str = "127.0.0.1"
-    api_port: int = 8000
+    api_port: int = 8040
     cors_origins: str = "http://localhost:5173"
 
     # --- Database ---
@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     # background) rather than lazily inside the first search/assessment, where
     # the multi-second CPU load would look like a frozen request.
     warm_models_on_startup: bool = True
+    model_cpu_threads: int = Field(2, ge=1, le=16)
     rrf_k: int = Field(60, ge=1)
     retrieve_top_n: int = Field(50, ge=1, le=500)
     rerank_top_k: int = Field(8, ge=1, le=100)
@@ -121,6 +122,10 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     # OpenAI-compatible endpoint; overridable only for testing against a proxy.
     groq_base_url: str = "https://api.groq.com/openai/v1"
+    rd_hosted_config: Path | None = None
+    rd_hosted_groq_key: SecretStr | None = None
+    rd_hosted_cloudflare_token: SecretStr | None = None
+    rd_hosted_cloudflare_account: str | None = None
 
     # --- Agent hard limits (per assessment) ---
     max_verification_retries: int = Field(2, ge=0, le=5)
@@ -206,7 +211,9 @@ class Settings(BaseSettings):
                 f"LLM_PROVIDER={self.llm_provider} needs {variable}, which is not set. "
                 "Set it in .env, or use LLM_PROVIDER=deterministic for the offline demo."
             )
-        return True, None
+        return False, (
+            "Unscoped hosted calls are disabled. Use AI Auto with a configured Free-plan provider."
+        )
 
 
 def describe_database(url: URL) -> str:

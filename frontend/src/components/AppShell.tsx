@@ -1,17 +1,18 @@
-import { Menu, TriangleAlert, X } from "lucide-react";
+import { Menu, Moon, Settings2, Sun, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
-import { useHealth } from "@/hooks/queries";
+import { useHealth, useWorkspace } from "@/hooks/queries";
 import { cn } from "@/lib/utils";
 
 const ROUTES = [
   { to: "/", label: "Overview", end: true },
-  { to: "/circulars", label: "Circulars" },
-  { to: "/search", label: "Search" },
+  { to: "/documents", label: "Documents" },
   { to: "/assessments", label: "Assessments" },
-  { to: "/point-in-time", label: "Point in time" },
+  { to: "/search", label: "Research" },
+  { to: "/point-in-time", label: "Regulatory history" },
+  { to: "/reports", label: "Reports" },
   { to: "/evaluation", label: "Evaluation" },
 ];
 
@@ -21,6 +22,9 @@ const ROUTES = [
  */
 export function SystemStatus({ className }: { className?: string }) {
   const health = useHealth();
+  const workspace = useWorkspace();
+  // The health provider is the local fallback judge; AI Auto sends to the hosted one.
+  const hosted = Boolean(workspace.data?.ai_available && workspace.data.mode === "auto");
   let text: string;
   let trouble = false;
   if (health.isPending) {
@@ -35,15 +39,17 @@ export function SystemStatus({ className }: { className?: string }) {
     text = "Assessments unavailable: provider not configured";
     trouble = true;
   } else {
-    text = health.data.provider.deterministic
-      ? "Database up · rule-based judge (demo)"
-      : `Database up · ${health.data.provider.name} ready`;
+    text = hosted
+      ? "Database up · AI Auto (Groq)"
+      : health.data.provider.deterministic
+        ? "Database up · rule-based judge (demo)"
+        : `Database up · ${health.data.provider.name} ready`;
   }
   return (
     <p
       className={cn(
         "inline-flex items-center gap-1.5 text-xs",
-        trouble ? "font-semibold text-[#FFFDF6]" : "text-[#C9C3B4]",
+        trouble ? "font-semibold text-masthead-text" : "text-masthead-muted",
         className,
       )}
       title={health.data?.provider.reason ?? undefined}
@@ -58,6 +64,12 @@ export function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const location = useLocation();
+  const [dark, setDark] = useState(() => localStorage.getItem("regdelta-theme") === "dark");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("regdelta-theme", dark ? "dark" : "light");
+  }, [dark]);
 
   // Navigating closes the phone menu; focus returns to the button that opened it.
   useEffect(() => {
@@ -87,23 +99,26 @@ export function AppShell() {
       >
         Skip to content
       </a>
-      <header className="sticky top-0 z-40 bg-ink text-[#E9E5DA]">
-        <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-6 px-4 sm:px-6">
-          <NavLink to="/" className="font-serif text-lg font-bold text-[#FFFDF6] no-underline">
+      <header className="masthead sticky top-0 z-40 border-b border-masthead-rule bg-masthead text-masthead-text">
+        <div className="mx-auto flex h-14 max-w-[1480px] items-center gap-3 px-4 sm:px-6 lg:gap-5">
+          <NavLink to="/" className="font-serif text-xl font-bold text-masthead-text no-underline">
             RegDelta
           </NavLink>
-          <nav aria-label="Main" className="hidden h-full md:flex md:items-stretch md:gap-1">
+          <nav aria-label="Main" className="hidden h-full lg:flex lg:items-stretch">
             {ROUTES.map((route) => (
               <NavLink
                 key={route.to}
                 to={route.to}
                 end={route.end}
+                aria-current={
+                  route.to === "/documents" && location.pathname.startsWith("/circulars") ? "page" : undefined
+                }
                 className={({ isActive }) =>
                   cn(
-                    "flex items-center px-3 text-base font-medium no-underline transition-colors duration-150",
-                    isActive
-                      ? "text-[#FFFDF6] shadow-[inset_0_-3px_0_#FFFDF6]"
-                      : "text-[#C9C3B4] hover:text-[#FFFDF6]",
+                    "flex items-center whitespace-nowrap border-b-2 px-2.5 text-sm font-medium no-underline transition-colors duration-200",
+                    isActive || (route.to === "/documents" && location.pathname.startsWith("/circulars"))
+                      ? "border-masthead-text text-masthead-text"
+                      : "border-transparent text-masthead-muted hover:border-masthead-rule hover:text-masthead-text",
                   )
                 }
               >
@@ -111,7 +126,24 @@ export function AppShell() {
               </NavLink>
             ))}
           </nav>
-          <SystemStatus className="ml-auto hidden text-right lg:inline-flex" />
+          <div className="ml-auto flex items-center gap-2">
+            <SystemStatus className="hidden text-right xl:inline-flex" />
+            <NavLink
+              to="/settings"
+              aria-label="Workspace settings"
+              className="inline-flex size-10 items-center justify-center rounded-control hover:bg-masthead-rule aria-[current=page]:bg-masthead-rule"
+            >
+              <Settings2 aria-hidden className="size-4" />
+            </NavLink>
+            <button
+              type="button"
+              aria-label={dark ? "Use light theme" : "Use dark theme"}
+              onClick={() => setDark((value) => !value)}
+              className="inline-flex size-10 items-center justify-center rounded-control hover:bg-masthead-rule"
+            >
+              {dark ? <Sun aria-hidden className="size-4" /> : <Moon aria-hidden className="size-4" />}
+            </button>
+          </div>
           <button
             ref={menuButton}
             type="button"
@@ -119,13 +151,13 @@ export function AppShell() {
             aria-controls="phone-nav"
             aria-label={menuOpen ? "Close menu" : "Open menu"}
             onClick={() => setMenuOpen((open) => !open)}
-            className="ml-auto inline-flex size-10 items-center justify-center rounded-control text-[#FFFDF6] md:hidden"
+            className="inline-flex size-10 items-center justify-center rounded-control hover:bg-masthead-rule lg:hidden"
           >
             {menuOpen ? <X aria-hidden className="size-5" /> : <Menu aria-hidden className="size-5" />}
           </button>
         </div>
         {menuOpen ? (
-          <nav id="phone-nav" aria-label="Main" className="border-t border-[#2c3445] px-4 pb-4 md:hidden">
+          <nav id="phone-nav" aria-label="Main" className="border-t border-masthead-rule px-4 pb-4 lg:hidden">
             <ul className="flex flex-col">
               {ROUTES.map((route) => (
                 <li key={route.to}>
@@ -135,7 +167,7 @@ export function AppShell() {
                     className={({ isActive }) =>
                       cn(
                         "block py-3 text-md font-medium no-underline",
-                        isActive ? "text-[#FFFDF6]" : "text-[#C9C3B4]",
+                        isActive ? "text-masthead-text" : "text-masthead-muted",
                       )
                     }
                   >
@@ -151,7 +183,7 @@ export function AppShell() {
       <main
         id="main"
         tabIndex={-1}
-        className="mx-auto w-full max-w-[1680px] flex-1 px-4 py-6 outline-none sm:px-6 lg:py-8"
+        className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-6 outline-none sm:px-6 lg:py-8"
       >
         <RouteErrorBoundary key={location.pathname}>
           <Outlet />

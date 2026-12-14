@@ -21,15 +21,16 @@ measuring the wrong thing.
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.retrieval.embeddings import embed_query
+from app.ai.retrieval.execution import run_embedding
 from app.ai.retrieval.fusion import reciprocal_rank_fusion
-from app.ai.retrieval.reranker import rerank
+from app.ai.retrieval.reranker import rerank_search
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.db.models.corpus import Chunk
@@ -57,7 +58,9 @@ class RetrievedChunk:
     rerank_score: float | None = None
 
 
-ScoreKind = Literal["cosine_similarity", "ts_rank_cd", "rrf", "cross_encoder_sigmoid"]
+ScoreKind = Literal[
+    "cosine_similarity", "ts_rank_cd", "rrf", "cross_encoder_sigmoid", "exact_circular_number"
+]
 
 # What ``RetrievedChunk.score`` means in each mode.
 SCORE_KIND: dict[RetrievalMode, ScoreKind] = {
@@ -102,12 +105,16 @@ async def retrieve(
     settings: Settings | None = None,
     top_k: int | None = None,
     apply_threshold: bool = True,
+    cancelled: Callable[[], bool] | None = None,
+    release_before_scoring: bool = False,
 ) -> RetrievalResult:
     """Run the pipeline in the requested mode.
 
     ``apply_threshold=False`` is for evaluation only: hits are returned even
     when the result would be refused, with ``below_threshold`` still set, so
     ranking quality and refusal can be measured from one identical run.
+
+    A caller with a dedicated read session may release it before CPU scoring.
     """
     settings = settings or get_settings()
     filters = filters or SearchFilters()
@@ -124,7 +131,7 @@ async def retrieve(
     # Offloaded to a thread: the model runs on CPU synchronously, and doing it
     # inline would block the event loop for the whole call — freezing every
     # other request, including the assessment's live trace stream.
-    embedding = await asyncio.to_thread(embed_query, query) if use_dense else None
+    embedding = await run_embedding(embed_query, query) if use_dense else None
 
     dense_hits = await repo.dense(embedding, filters, settings.retrieve_top_n) if embedding else []
     lexical_hits = (
@@ -134,7 +141,17 @@ async def retrieve(
     excluded = await _temporal_exclusions(repo, query, embedding, use_lexical, filters, settings)
 
     result = await _assemble(
-        session, query, mode, dense_hits, lexical_hits, settings, top_k, excluded, apply_threshold
+        session,
+        query,
+        mode,
+        dense_hits,
+        lexical_hits,
+        settings,
+        top_k,
+        excluded,
+        apply_threshold,
+        cancelled,
+        release_before_scoring,
     )
 
     log.info(
@@ -161,10 +178,9 @@ async def _temporal_exclusions(
 ) -> list[int]:
     """Chunks that would have ranked, but were removed by the ``as_of`` filter.
 
-    This must re-run retrieval *without* the temporal predicate. The main
-    retrievers already exclude superseded circulars in SQL, so asking which of
-    their results were excluded would always answer "none" — the UI banner
-    would silently never appear.
+    Re-run retrieval over issued sources before applying force and versions.
+    The main retrievers have already applied those checks, so their results
+    cannot tell us which candidates would otherwise have ranked.
 
     The probe keeps every other filter and skips reranking: the banner needs to
     say "results were hidden", not to rank them.
@@ -172,15 +188,7 @@ async def _temporal_exclusions(
     if not filters.as_of:
         return []
 
-    unfiltered = SearchFilters(
-        as_of=None,
-        department=filters.department,
-        date_from=filters.date_from,
-        # Still bound by the as-of date itself: a circular issued *after* the
-        # date was never in force, so it is not "excluded", it is irrelevant.
-        date_to=filters.as_of,
-        doc_type=filters.doc_type,
-    )
+    unfiltered = replace(filters, include_out_of_force=True)
 
     ranked: dict[str, list[int]] = {}
     if embedding is not None:
@@ -264,6 +272,8 @@ async def _assemble(
     top_k: int,
     excluded: list[int],
     apply_threshold: bool,
+    cancelled: Callable[[], bool] | None = None,
+    release_before_scoring: bool = False,
 ) -> RetrievalResult:
     """Fuse, optionally rerank, threshold, and hydrate into RetrievedChunks."""
     threshold = settings.relevance_threshold if mode is RetrievalMode.HYBRID_RERANK else None
@@ -283,9 +293,11 @@ async def _assemble(
     rerank_scores: dict[int, float] = {}
     if mode is RetrievalMode.HYBRID_RERANK:
         passages = [(cid, chunk_map[cid].text) for cid, _, _, _ in candidates if cid in chunk_map]
+        if release_before_scoring:
+            await session.close()
         # Offloaded: the cross-encoder scores every passage on CPU (tens of
         # seconds here), which must not run inline on the event loop.
-        reranked = await asyncio.to_thread(rerank, query, passages)
+        reranked = await rerank_search(query, passages, cancelled=cancelled)
         rerank_scores = dict(reranked)
         rank_index = {cid: i for i, (cid, _) in enumerate(reranked)}
         candidates.sort(key=lambda row: rank_index.get(row[0], len(reranked)))

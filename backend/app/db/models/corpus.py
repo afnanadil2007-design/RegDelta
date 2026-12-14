@@ -44,9 +44,16 @@ _TSV_EXPRESSION = "to_tsvector('english', text)"
 
 class Circular(Base):
     __tablename__ = "circulars"
+    __table_args__ = (
+        UniqueConstraint(
+            "circular_number", "source_version_number", name="uq_circulars_number_source_version"
+        ),
+        CheckConstraint("source_version_number > 0", name="ck_circulars_source_version_positive"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    circular_number: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    circular_number: Mapped[str] = mapped_column(String(255))
+    source_version_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     title: Mapped[str] = mapped_column(Text)
     issue_date: Mapped[date | None] = mapped_column(Date, index=True)
     department: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -168,6 +175,7 @@ class Supersession(Base):
         db_enum(SupersessionType, "supersession_type")
     )
     effective_date: Mapped[date | None] = mapped_column(Date, index=True)
+    effective_date_source: Mapped[str | None] = mapped_column(String(32))
     resolved: Mapped[bool] = mapped_column(Boolean, index=True, default=False)
 
 

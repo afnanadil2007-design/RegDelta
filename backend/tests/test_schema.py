@@ -29,7 +29,7 @@ FULL_TEXT = (
 )
 
 
-def test_all_fourteen_tables_registered() -> None:
+def test_all_tables_registered() -> None:
     expected = {
         "circulars",
         "paragraphs",
@@ -45,6 +45,9 @@ def test_all_fourteen_tables_registered() -> None:
         "agent_steps",
         "eval_runs",
         "eval_results",
+        "library_documents",
+        "report_revisions",
+        "workspace_state",
     }
     assert expected == set(Base.metadata.tables)
 

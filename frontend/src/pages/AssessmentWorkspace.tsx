@@ -1,3 +1,4 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
@@ -9,6 +10,7 @@ import { isNotFound, RunFacts, RunNotices } from "@/components/assessment/RunSum
 import { MemoSection, TraceSection } from "@/components/assessment/RunSections";
 import { VerdictPlate } from "@/components/assessment/VerdictPlate";
 import { Ident, PageHeader } from "@/components/lexicon";
+import { Button, LinkButton } from "@/components/ui/controls";
 import { Notice, EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
 import {
   useAssessment,
@@ -42,16 +44,31 @@ export default function AssessmentWorkspace() {
   const assessment = useAssessment(runId);
   const run = assessment.data;
   const inProgress = run?.status === "RUNNING" || run?.status === "PENDING";
+  const client = useQueryClient();
+  const stop = useMutation({
+    mutationFn: endpoints.cancelAssessment,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["assessment", runId] });
+      void client.invalidateQueries({ queryKey: ["assessments"] });
+    },
+  });
 
   const [generation, setGeneration] = useState(0);
+  const resume = useMutation({
+    mutationFn: endpoints.resumeAssessment,
+    onSuccess: () => {
+      setGeneration((value) => value + 1);
+      void client.invalidateQueries({ queryKey: ["assessment", runId] });
+      void client.invalidateQueries({ queryKey: ["assessment-steps", runId] });
+      void client.invalidateQueries({ queryKey: ["assessments"] });
+    },
+  });
   const trace = useAssessmentStream(runId, inProgress, generation);
   const storedSteps = useAssessmentSteps(runId, Boolean(run) && !inProgress);
   const steps = inProgress ? trace.steps : (storedSteps.data ?? trace.steps);
 
   const circular = useCircular(run?.circular_id ?? null);
   const packs = usePolicyPacks();
-  const clauses = usePolicyClauses(run?.policy_pack_id ?? null);
-  const pack = packs.data?.find((p) => p.id === run?.policy_pack_id);
 
   const impactParam = params.get("impact") as ImpactType | null;
   const impact = impactParam && IMPACTS.has(impactParam) ? impactParam : null;
@@ -72,6 +89,9 @@ export default function AssessmentWorkspace() {
   const requested = params.get("finding");
   const requestedFinding = requested ? findings.find((f) => String(f.id) === requested) : undefined;
   const selected = requestedFinding ?? order[0] ?? findings[0];
+  const activePackId = selected?.policy_pack_id ?? run?.policy_pack_id ?? null;
+  const clauses = usePolicyClauses(activePackId);
+  const pack = packs.data?.find((p) => p.id === activePackId);
   const unknownRequest = Boolean(requested) && findings.length > 0 && !requestedFinding && !inProgress;
 
   const update = (changes: Record<string, string | null>) => {
@@ -128,22 +148,48 @@ export default function AssessmentWorkspace() {
       <PageHeader
         title={run.circular_title ?? "Assessment"}
         context={
-          <span className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span>
               {run.circular_number ? <Ident value={run.circular_number} /> : "Unknown circular"} against{" "}
               {run.policy_pack_name ?? "an unknown manual"}
               {run.policy_pack_version ? ` (version ${run.policy_pack_version})` : ""}
-              {run.as_of ? ` · text in force on ${formatDate(run.as_of)}` : ""}
+              {(run.policy_pack_ids?.length ?? 0) > 1
+                ? ` plus ${(run.policy_pack_ids?.length ?? 1) - 1} additional policy manuals`
+                : ""}
+              {run.as_of ? ` · assessed as of ${formatDate(run.as_of)}` : ""}
             </span>
             <RunFacts run={run} />
-          </span>
+          </div>
         }
         actions={
-          <Link to="/assessments" className="text-sm font-semibold text-ink">
-            All assessments
-          </Link>
+          <>
+            {inProgress ? (
+              <Button
+                busy={stop.isPending}
+                disabled={run.cancel_requested}
+                onClick={() => stop.mutate(run.run_id)}
+              >
+                {run.cancel_requested ? "Cancellation requested" : "Cancel assessment"}
+              </Button>
+            ) : null}
+            {run.can_resume && (
+              <Button busy={resume.isPending} onClick={() => resume.mutate(run.run_id)}>
+                Resume incomplete analysis
+              </Button>
+            )}
+            <LinkButton to={`/reports/${run.run_id}`}>Preview report</LinkButton>
+            {run.circular_number && (
+              <LinkButton
+                to={`/ask?${new URLSearchParams({ q: `What does ${run.circular_number} require?`, circular: String(run.circular_id), ...(run.as_of ? { as_of: run.as_of } : {}) })}`}
+              >
+                Ask RegDelta
+              </LinkButton>
+            )}
+          </>
         }
       />
+      {stop.isError && <RequestError error={stop.error} what="the cancellation request" />}
+      {resume.isError && <RequestError error={resume.error} what="the resume request" />}
       <RunNotices
         run={run}
         trace={trace}
@@ -230,7 +276,8 @@ export default function AssessmentWorkspace() {
         </div>
       )}
 
-      <MemoSection run={run} inProgress={inProgress} />
+      {!inProgress && <MemoSection run={run} inProgress={false} />}
+
       <TraceSection
         steps={steps}
         live={inProgress}
@@ -242,3 +289,4 @@ export default function AssessmentWorkspace() {
     </div>
   );
 }
+import { endpoints } from "@/api/endpoints";

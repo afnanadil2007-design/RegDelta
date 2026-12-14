@@ -1,14 +1,8 @@
 name: CI
 
-# Fast gates on pushes to main and to repair branches, and on pull requests.
-# The research evaluation (four retrieval modes, tens of seconds per reranked
-# query on CPU) runs separately in evaluation.yml, on demand.
-#
-# Intended path for the repair branch: once a push is authorised, pushing
-# repair/regdelta-cleanup runs these four jobs on it (the "repair/**" filter);
-# a pull request into main then runs them again on the merge result. Manual
-# runs (workflow_dispatch) are available after this file reaches main, which
-# GitHub requires before it offers the button.
+# Fast checks on pushes to main and on pull requests. The full retrieval
+# evaluation (four modes, tens of seconds per reranked query on CPU) runs
+# separately in evaluation.yml, on demand.
 #
 # Visual baselines in frontend/e2e/__screenshots__ were rendered on an Ubuntu
 # 24.04 base, so the jobs run on ubuntu-24.04 rather than a moving "latest".
@@ -18,7 +12,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "repair/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -82,6 +76,11 @@ jobs:
           PYTHONPATH: ".:.."
         # -rs lists every skipped test, so a skip cannot pass unnoticed.
         run: pytest -q -rs
+      - name: MCP server tests
+        env:
+          POSTGRES_DB: regdelta_test
+          PYTHONPATH: "backend:."
+        run: pytest -q mcp_server/test_server.py
 
   retrieval-gate:
     runs-on: ubuntu-24.04

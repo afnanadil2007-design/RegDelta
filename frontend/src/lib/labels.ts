@@ -20,7 +20,7 @@ export const IMPACT: Record<ImpactType, { label: string; short: string; meaning:
   CONFLICT: {
     label: "Conflict",
     short: "Conflict",
-    meaning: "Following the clause would breach the obligation.",
+    meaning: "The compared wording indicates a possible contradiction.",
     tone: "conflict",
   },
   MODIFIED: {
@@ -38,13 +38,14 @@ export const IMPACT: Record<ImpactType, { label: string; short: string; meaning:
   ALREADY_COVERED: {
     label: "Already covered",
     short: "Covered",
-    meaning: "The clause already satisfies the obligation.",
+    meaning: "The selected clause appears to address this obligation.",
     tone: "covered",
   },
   NO_MATCH: {
-    label: "No match",
-    short: "No match",
-    meaning: "The clause, or every clause, is not relevant to this obligation.",
+    label: "Evidence gap",
+    short: "Gap",
+    meaning:
+      "No clause in the reviewed passages addresses this requirement. Confirm before treating it as missing.",
     tone: "none",
   },
 };
@@ -100,13 +101,27 @@ export const SCORE: Record<ScoreKind, string> = {
   ts_rank_cd: "Full-text rank (unbounded)",
   rrf: "Reciprocal-rank fusion score",
   cross_encoder_sigmoid: "Cross-encoder score (0 to 1, uncalibrated)",
+  exact_circular_number: "Exact circular number",
 };
 
 /** "Rule-based judge (deterministic demo)" or "groq · openai/gpt-oss-20b". */
-export function providerLabel(provider: ProviderInfo | null): string {
+export function providerLabel(provider: ProviderInfo | null, attempts: ProviderInfo[] = []): string {
+  if (attempts.length > 1 || (!provider && attempts.length)) {
+    return `Hosted attempts · ${attempts.map((item) => providerLabel(item)).join(" / ")}`;
+  }
   if (!provider) return "Provider not recorded";
   if (provider.deterministic) return "Rule-based judge (deterministic demo)";
+  // Work done by a connected AI client: the model name is the client's own claim.
+  if (provider.name === "external_mcp") return `External AI client · ${provider.model}`;
   return provider.model ? `${provider.name} · ${provider.model}` : provider.name;
+}
+
+/** How findings were produced, short enough for a list row. */
+export function methodLabel(provider: ProviderInfo | null, attempts: ProviderInfo[] = []): string {
+  if (provider?.deterministic) return "Rule-based";
+  if (provider?.name === "external_mcp") return "External AI client";
+  if (provider || attempts.length) return "AI-assisted";
+  return "Method not recorded";
 }
 
 /** Model-stated scores are shown as such, never as calibrated confidence. */

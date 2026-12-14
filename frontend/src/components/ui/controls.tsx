@@ -8,16 +8,28 @@ import {
   type ReactNode,
   type SelectHTMLAttributes,
 } from "react";
+import { Link, type LinkProps } from "react-router-dom";
 
 import { cn } from "@/lib/utils";
 
 type Variant = "primary" | "secondary" | "quiet";
 
 const BUTTON: Record<Variant, string> = {
-  primary: "bg-ink text-paper border-ink hover:bg-[#2c3445] active:bg-[#0f141d]",
+  primary: "bg-ink text-paper border-ink hover:bg-ink-soft active:bg-ink",
   secondary: "bg-raised text-ink border-ink hover:bg-paper active:bg-desk",
   quiet: "bg-transparent text-ink border-transparent hover:bg-raised active:bg-desk",
 };
+
+const BUTTON_LAYOUT =
+  "inline-flex min-h-10 items-center justify-center gap-2 rounded-control border px-4 py-1.5 text-base font-semibold transition-colors duration-150";
+
+export function LinkButton({
+  variant = "secondary",
+  className,
+  ...props
+}: LinkProps & { variant?: Variant }) {
+  return <Link className={cn(BUTTON_LAYOUT, BUTTON[variant], "no-underline", className)} {...props} />;
+}
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
@@ -37,8 +49,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       className={cn(
-        "inline-flex min-h-9 items-center justify-center gap-2 rounded-control border px-4 py-1.5 text-base font-semibold",
-        "transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+        BUTTON_LAYOUT,
+        "disabled:cursor-not-allowed disabled:opacity-50",
         BUTTON[variant],
         className,
       )}
