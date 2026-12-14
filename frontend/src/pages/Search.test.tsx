@@ -42,7 +42,7 @@ function respond(url: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Search", () => {
-  it("runs a shared link's search once, even when React remounts the page", async () => {
+  it.each(["", "2024-08-18"])("runs a shared link once with as-of date %j", async (date) => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
       async (input) => respond(String(input)),
     );
@@ -52,8 +52,7 @@ describe("Search", () => {
       <StrictMode>
         <QueryClientProvider client={client}>
           <MemoryRouter
-            initialEntries={["/search?q=client+due+diligence&mode=hybrid"]}
-            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+            initialEntries={[`/search?q=client+due+diligence&mode=hybrid${date ? `&as_of=${date}` : ""}`]}
           >
             <Search />
           </MemoryRouter>
@@ -69,6 +68,7 @@ describe("Search", () => {
       query: "client due diligence",
       mode: "hybrid",
       department: null,
+      ...(date ? { as_of: date } : {}),
     });
   });
 });

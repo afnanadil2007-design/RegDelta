@@ -20,6 +20,7 @@ interface Edge {
   removes_from_force: boolean;
   resolved: boolean;
   effective_date: string | null;
+  effective_date_source: string | null;
 }
 
 /** A circular by its number, from the list endpoint's text filter. */
@@ -37,15 +38,29 @@ export async function supersededCircular(
   const page = await api<{ items: Summary[] }>(request, "/circulars?limit=40");
   for (const circular of page.items) {
     const detail = await api<{ supersessions: Edge[] }>(request, `/circulars/${circular.id}`);
-    const edge = detail.supersessions.find(
+    for (const edge of detail.supersessions.filter(
       (s) =>
         s.direction === "outgoing" &&
         s.removes_from_force &&
         s.resolved &&
         s.effective_date &&
+        s.effective_date_source &&
         s.superseded_circular_id,
-    );
-    if (edge) return { id: edge.superseded_circular_id as number, effective: edge.effective_date as string };
+    )) {
+      const id = edge.superseded_circular_id as number;
+      const effective = edge.effective_date as string;
+      const before = await api<{ reason_by_id: Record<string, string | null> }>(
+        request,
+        `/circulars/applicability?ids=${id}&as_of=${dayBefore(effective)}`,
+      );
+      const on = await api<{ reason_by_id: Record<string, string | null> }>(
+        request,
+        `/circulars/applicability?ids=${id}&as_of=${effective}`,
+      );
+      if (before.reason_by_id[id] === null && on.reason_by_id[id] === "source_superseded") {
+        return { id, effective };
+      }
+    }
   }
   throw new Error("No resolved supersession among the 40 newest circulars");
 }
@@ -59,3 +74,5 @@ export function dayBefore(iso: string): string {
 
 /** The circular every visual baseline and the workflow test are pinned to. */
 export const PINNED_CIRCULAR = "SEBI/HO/MIRSD/MIRSD_Div1/P/CIR/2024/306";
+export const PINNED_AS_OF = "2024-12-12";
+export const PINNED_POLICY_NAME = /Meridian Broking Internal Compliance Manual/;

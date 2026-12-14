@@ -269,7 +269,7 @@ def test_export_of_a_real_run_carries_located_evidence_and_provenance(corpus) ->
 
     from app.main import create_app
 
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     response = client.post(
         "/api/assessments",
         json={

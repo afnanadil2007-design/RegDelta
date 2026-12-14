@@ -220,3 +220,18 @@ def test_all_fixtures_round_trip_through_extraction(fixture, tmp_path: Path) -> 
     # The reference number survives extraction intact — the citation graph
     # depends on it matching character for character.
     assert fixture.circular_number in full_text.replace("\n", "")
+
+
+@pytest.mark.parametrize(
+    "wrapped",
+    [
+        "Depots shall report a leak within\n24 hours of detection.",
+        "Depots shall report a leak within fifteen\n(15) calendar days of detection.",
+        "Depots shall keep exposure below\n2.5 percent of capital.",
+    ],
+)
+def test_a_figure_that_opens_a_wrapped_line_does_not_start_a_paragraph(wrapped) -> None:
+    page = f"1. Leaks\n{wrapped}\n2. Records\n2.1 Depots shall keep records.\n(1) The log."
+    blocks = split_page_blocks(page)
+    assert blocks[0] == f"1. Leaks\n{wrapped}"
+    assert len(blocks) == 4

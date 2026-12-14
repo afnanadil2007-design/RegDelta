@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from "react-router-dom";
 
 import { AssessmentList } from "@/components/AssessmentList";
+import { UploadLink } from "@/components/DocumentNav";
 import { PageHeader } from "@/components/lexicon";
 import { Pager } from "@/components/Pager";
 import { EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
@@ -21,7 +22,8 @@ export default function Assessments() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Assessments"
-        context="Each run compares one circular's obligations with the policy manual. Open a run to review its findings."
+        context="Compare regulatory obligations with an indexed policy version and review the supporting evidence."
+        actions={<UploadLink />}
       />
       <section aria-label="Assessment runs" className="flex flex-col gap-4 bg-paper px-4 py-4 sm:px-6">
         {runs.isPending ? <Skeleton lines={6} label="assessments" /> : null}
@@ -37,8 +39,7 @@ export default function Assessments() {
               </Link>
             }
           >
-            An assessment starts from a circular: open one, pick the policy manual, and start. The findings
-            and the agent's trace appear as it runs.
+            Open an indexed circular, choose a policy version and start the assessment.
           </EmptyState>
         ) : null}
         {runs.data && runs.data.total > 0 ? (

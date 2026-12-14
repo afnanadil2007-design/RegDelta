@@ -1,10 +1,11 @@
+import { Link } from "react-router-dom";
 import { useId, useMemo, useRef } from "react";
 
 import { MarkPointer } from "@/components/assessment/MarkPointer";
 import { GuideHead, SyntheticTag } from "@/components/lexicon";
 import { Prose } from "@/components/Prose";
 import { EmptyState, RequestError, Skeleton } from "@/components/ui/feedback";
-import { around, clauseSpan, clip } from "@/lib/evidence";
+import { around, clauseSpan, clip, numberPrefix } from "@/lib/evidence";
 import { toBlocks } from "@/lib/prose";
 import { segmentText } from "@/lib/text";
 import { cn } from "@/lib/utils";
@@ -93,7 +94,10 @@ export function ClauseLeaf({
                   </span>
                   <div className={cn("doc-text pb-3", !isCited && "text-ink-soft")}>
                     <Prose
-                      blocks={toBlocks(segments)}
+                      blocks={toBlocks(segments, {
+                        stripPrefix: numberPrefix({ para_number: clause.clause_number }),
+                        leadHeading: true,
+                      })}
                       pointer={
                         local ? (
                           <MarkPointer decision={finding.analyst_decision} travel={travel} />
@@ -114,6 +118,34 @@ export function ClauseLeaf({
           </div>
         </>
       )}
+      {finding.additional_policy_evidence?.map((ref) => (
+        <details key={ref.clause_id} className="border-t border-rule pt-2">
+          <summary className="text-sm font-semibold">
+            {ref.historical ? "Historical clause" : "Supporting clause"} {ref.clause_number} ·{" "}
+            {ref.policy_name} · Version {ref.policy_version}
+          </summary>
+          <p className="mt-2 text-xs text-ink-soft">
+            Source characters {ref.start}–{ref.end}
+          </p>
+          <p className="doc-text whitespace-pre-wrap">
+            <mark>{ref.text}</mark>
+          </p>
+          {ref.policy_pack_id && (
+            <Link to={`/documents/policies/${ref.policy_pack_id}#clause-${ref.clause_id}`}>
+              Open policy source
+            </Link>
+          )}
+        </details>
+      ))}
+      {finding.prior_regulatory_evidence?.map((ref) => (
+        <details key={`${ref.circular_id}:${ref.start}`} className="border-t border-rule pt-2">
+          <summary className="text-sm font-semibold">Prior regulation · {ref.number}</summary>
+          <p className="doc-text whitespace-pre-wrap">
+            <mark>{ref.text}</mark>
+          </p>
+          <Link to={`/circulars/${ref.circular_id}?evidence=${ref.start}:${ref.end}`}>Open prior source</Link>
+        </details>
+      ))}
       {children}
     </section>
   );

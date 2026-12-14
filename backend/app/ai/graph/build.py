@@ -36,7 +36,7 @@ from app.ai.graph.state import AssessmentState
 # persist their own findings, and unverified judgements are kept as findings
 # with quote status FAILED instead of being dropped. v3: the memo is told which
 # findings' quotes were located and no longer calls findings "verified".
-GRAPH_VERSION = "v3"
+GRAPH_VERSION = "v5"
 
 
 def _after_fan_in(_: AssessmentState, ctx: GraphContext) -> str:
@@ -52,12 +52,19 @@ def build_graph(ctx: GraphContext) -> CompiledStateGraph:
     graph.add_node("synthesize_memo", partial(synthesize_memo, ctx=ctx))
 
     graph.add_edge(START, "plan_assessment")
+
     # A conditional edge returning a list of Send(...) is LangGraph's
     # documented fan-out; its type annotation says Hashable, hence the ignore.
+    def after_plan(state: AssessmentState) -> list:
+        branches = fan_out(state)
+        if branches:
+            return branches
+        return ["synthesize_memo"] if ctx.hosted else []
+
     graph.add_conditional_edges(
         "plan_assessment",
-        fan_out,  # type: ignore[arg-type]
-        ["assess_obligation"],
+        after_plan,
+        ["assess_obligation", "synthesize_memo"],
     )
     graph.add_conditional_edges(
         "assess_obligation", partial(_after_fan_in, ctx=ctx), [END, "synthesize_memo"]

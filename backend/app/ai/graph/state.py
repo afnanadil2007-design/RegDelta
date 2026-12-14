@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import operator
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any, NotRequired
 
 # LangGraph derives a Pydantic schema from the state; on Python < 3.12
 # Pydantic only accepts typing_extensions.TypedDict.
@@ -42,6 +42,7 @@ class FindingDraft(TypedDict):
     verification_note: str | None
     unlocated_quote: str | None
     verification_attempts: int
+    analysis: NotRequired[dict[str, Any]]
 
 
 class ObligationTask(TypedDict):
@@ -52,6 +53,7 @@ class ObligationTask(TypedDict):
     actor: str | None
     char_start: int
     char_end: int
+    regulatory_context: NotRequired[tuple[str, int, int]]
 
 
 class AssessmentState(TypedDict, total=False):

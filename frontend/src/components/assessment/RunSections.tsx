@@ -23,8 +23,11 @@ function SectionHead({ id, title, children }: { id: string; title: string; child
 export function MemoSection({ run, inProgress }: { run: AssessmentDetail; inProgress: boolean }) {
   return (
     <section aria-labelledby="memo-head" className="flex flex-col gap-3 bg-paper px-4 py-4 sm:px-6">
-      <SectionHead id="memo-head" title="Memo">
-        <p className="text-sm text-ink-soft">Written by {providerLabel(run.provider)}</p>
+      <SectionHead
+        id="memo-head"
+        title={run.provider?.deterministic ? "Rule-based briefing" : "Executive summary"}
+      >
+        {run.memo && <p className="text-sm text-ink-soft">{providerLabel(run.provider)}</p>}
       </SectionHead>
       {run.memo ? (
         <Prose
@@ -33,9 +36,7 @@ export function MemoSection({ run, inProgress }: { run: AssessmentDetail; inProg
         />
       ) : (
         <p className="text-base text-ink-soft">
-          {inProgress
-            ? "The memo is written after every obligation has been assessed."
-            : "No memo was produced for this run."}
+          {inProgress ? "The summary will appear after assessment." : "This assessment has no saved summary."}
         </p>
       )}
     </section>
@@ -60,7 +61,7 @@ export function TraceSection({
 }) {
   return (
     <section aria-labelledby="trace-head" className="flex flex-col gap-3 bg-paper px-4 py-4 sm:px-6">
-      <SectionHead id="trace-head" title="Agent trace">
+      <SectionHead id="trace-head" title="Processing steps">
         <button
           type="button"
           aria-expanded={open}

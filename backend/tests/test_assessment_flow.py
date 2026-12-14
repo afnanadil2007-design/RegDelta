@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,7 +23,7 @@ MARGIN_2024 = "SEBI/HO/MIRSD/MIRSD-PoD/CIR/P/2024/17"
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://127.0.0.1")
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +46,7 @@ def test_run_completes_with_its_provider_recorded(finished_run: dict) -> None:
         "model": "regdelta-rules-v1",
         "deterministic": True,
     }
-    assert finished_run["graph_version"] == "v3"
+    assert finished_run["graph_version"] == "v5"
     assert finished_run["usage"]["cost_complete"] is True
     assert finished_run["usage"]["estimated_cost_usd"] == 0.0
     assert finished_run["failed_tasks"] == 0
@@ -91,11 +92,16 @@ def test_memo_is_labelled_as_rule_based(finished_run: dict) -> None:
 
 
 def test_memo_counts_located_quotations_and_claims_nothing_more(finished_run: dict) -> None:
-    statuses = [f["quote_status"] for f in finished_run["findings"]]
     memo = finished_run["memo"]
     # The memo covers findings with located quotes and those with no clause.
-    assert f"{statuses.count('VERIFIED')} whose quotations were found in their sources" in memo
-    assert f"{statuses.count('NOT_APPLICABLE')} with no clause to compare" in memo
+    impacts = [
+        finding["impact_type"]
+        for finding in finished_run["findings"]
+        if finding["quote_status"] in ("VERIFIED", "NOT_APPLICABLE")
+    ]
+    unmatched = impacts.count("NO_MATCH")
+    assert f"{len(impacts) - unmatched} compared with a quoted policy clause" in memo
+    assert f"{unmatched} where the rules established no covering clause" in memo
     assert "verified" not in memo.lower()
 
 
@@ -119,6 +125,27 @@ def test_a_decision_persists_across_a_refresh(client: TestClient, finished_run: 
     assert reset.json()["decided_at"] is None
 
 
+def test_repeating_a_decision_changes_nothing(client: TestClient, finished_run: dict) -> None:
+    url = f"/api/assessments/findings/{finished_run['findings'][0]['id']}/decision"
+    first = client.post(url, json={"decision": "ACCEPTED", "notes": "Checked"}).json()
+
+    again = client.post(
+        url, json={"decision": "ACCEPTED", "notes": "Checked", "revision": first["revision"]}
+    )
+    assert again.status_code == 200
+    assert again.json()["revision"] == first["revision"]
+    assert again.json()["decided_at"] == first["decided_at"]
+
+    changed = client.post(url, json={"decision": "ACCEPTED", "notes": "Checked again"}).json()
+    assert changed["revision"] == first["revision"] + 1
+    assert changed["decided_at"] == first["decided_at"]
+
+    asked = client.post(url, json={"decision": "PENDING", "clarification_requested": True}).json()
+    assert asked["clarification_requested"] is True
+    repeated = client.post(url, json={"decision": "PENDING", "clarification_requested": True})
+    assert repeated.json()["revision"] == asked["revision"]
+
+
 def test_an_invalid_decision_is_rejected(client: TestClient, finished_run: dict) -> None:
     finding = finished_run["findings"][0]
     response = client.post(
@@ -126,6 +153,46 @@ def test_an_invalid_decision_is_rejected(client: TestClient, finished_run: dict)
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_report_revision_pins_review_and_omits_notes_by_default(
+    client: TestClient, finished_run: dict
+) -> None:
+    run_id = finished_run["run_id"]
+    finding_id = finished_run["findings"][0]["id"]
+    assessment_path = f"/api/assessments/{run_id}"
+    decision_path = f"/api/assessments/findings/{finding_id}/decision"
+    current = next(
+        f for f in client.get(assessment_path).json()["findings"] if f["id"] == finding_id
+    )
+    note = "Local review note for revision test"
+    save = client.post(
+        decision_path,
+        json={"decision": "ACCEPTED", "revision": current["revision"], "notes": note},
+    )
+    assert save.status_code == 200, save.text
+    stale = client.post(
+        decision_path, json={"decision": "REJECTED", "revision": current["revision"]}
+    )
+    assert stale.status_code == 409
+    report = client.post(f"{assessment_path}/reports", json={})
+    assert report.status_code == 201, report.text
+    revision = report.json()["revision"]
+    assert client.get(f"{assessment_path}/reports").json()[0]["revision"] == revision
+
+    def pdf_text():
+        response = client.get(f"{assessment_path}/report.pdf", params={"revision": revision})
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/pdf"
+        with pymupdf.open(stream=response.content, filetype="pdf") as pdf:
+            assert pdf[0].rect == pymupdf.paper_rect("a4")
+            return "".join(page.get_text() for page in pdf)
+
+    original = pdf_text()
+    assert "Regulatory impact report" in original
+    assert str(run_id) in original and note not in original
+    assert client.post(decision_path, json={"decision": "PENDING"}).status_code == 200
+    assert pdf_text() == original
 
 
 def test_a_decision_on_an_unknown_finding_is_404(client: TestClient, corpus) -> None:

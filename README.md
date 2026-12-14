@@ -1,187 +1,254 @@
 # RegDelta
 
-> **2026-10-17:** Repair merged; hosted CI and one Groq smoke passed. Human
-> evaluation remains pending. See the [current handoff](docs/maintenance/final-handoff-2026-10-17.md)
-> for evidence, demo launch/recording and backup inventory. Research prototype.
+RegDelta helps a compliance analyst work out what a new circular changes. You give it a regulatory circular and your internal policy manual. It pulls out each requirement, finds the policy clause that deals with it, says whether the clause covers it, differs from it or is missing, and drafts the wording to change. A finding quotes the circular and the manual clause it relies on, or says that no supporting clause was found. Nothing counts as decided until the analyst accepts or rejects it.
 
-RegDelta compares a regulatory circular with a firm's compliance manual,
-obligation by obligation, and shows an analyst the evidence for every finding:
-the exact passage in the circular, the clause in the manual, the machine's
-interpretation, whether the quotes were found in their sources, and the
-analyst's own decision.
+It runs on your own machine, for one user. All the sample documents are fictional.
 
-> A technical prototype for a single user on one machine, not legal advice.
-> The demo corpus is **synthetic** SEBI-style circulars and the manual is a
-> **fictional** broker's; both are labelled as such throughout the interface.
+![An assessment with one finding open beside its source passages](docs/screenshots/assessment.png)
 
-![The assessment workspace: findings index, circular and manual side by side, the machine's interpretation as a plate, and the analyst's decision](docs/screenshots/after/workspace-1440.png)
+The assessment above was submitted over MCP by a scripted test client, then opened in the web app for review. An AI client connected over MCP goes through the same tools and checks.
 
-## The workflow
+## What it does
 
-```
-circular PDF → paragraphs with character offsets → obligations
-  → retrieval of candidate manual clauses (dense + lexical, fused, reranked)
-  → impact judged per obligation and clause → quotes located in both sources
-  → analyst accepts or rejects; the decision is stored with its time
-```
+1. **Upload** a circular or a policy manual as a PDF.
+2. **Confirm** the details read from it (title, number, issue date, effective date). Anything the parser can't read with confidence is left blank for you to fill in.
+3. **Compare** the circular with the manual versions in force on a date you choose.
+4. **Review** each requirement beside its source text, edit the proposed wording, and accept it, reject it or ask for clarification. A "Saved" line appears once the database has the change.
+5. **Assign** an owner and target date to each change or gap.
+6. **Ask** questions about the indexed documents, with the passages behind each answer.
+7. **Export** a PDF report, with or without the source text. The preview is live; each saved PDF revision is a fixed copy, marked when decisions have changed since.
 
-Each finding keeps three things apart:
+The same workspace can also be used from an AI client through an [MCP server](#using-regdelta-from-an-ai-client).
 
-1. **Quote status.** *Quotes located* means every passage the finding quotes
-   was found verbatim at stored offsets (a *no match* verdict quotes only the
-   circular); it proves the text exists, not that the reading is right.
-   *Quote not located* findings are kept and show the quote that could not be
-   found. *No quote to check* means retrieval found no clause close enough, so
-   nothing was judged.
-2. **Machine interpretation.** The impact (conflict, modified, new
-   requirement, already covered, no match) and rationale, labelled with the
-   judge that produced them. A model's own score is shown as "model-stated,
-   uncalibrated", never as a confidence percentage.
-3. **Analyst decision.** Pending, accepted or rejected, saved only when the
-   server confirms it.
+## Getting started
 
-## Run it (Linux)
+### What you need
 
-Needs Docker, Python 3.11 and Node 20.
+- Linux (the launcher uses `flock`, `setsid` and `ss`)
+- Docker with Compose
+- Python 3.11 and Node 20 or 22+
+- About 5 GB of free disk for the locked packages, the database image and two models
+- Optional: a free [Groq](https://console.groq.com/keys) API key for AI Auto
+
+### From a new clone
 
 ```bash
-cp .env.example .env     # the defaults run the demo; no API key needed
-make stack-check         # what Docker will touch; refuses a taken port or another stack's containers
-make setup               # this checkout's Postgres container, backend/.venv from the lockfile, npm ci
-make db seed             # create + migrate the database; build the synthetic demo data
-make dev-api             # terminal 1: API on http://127.0.0.1:$API_PORT (8000)
-make dev-web             # terminal 2: app on http://127.0.0.1:5173
+./scripts/demo setup             # locked Python and Node packages
+./scripts/demo prepare-models    # two pinned models, about 1.2 GB
+./scripts/demo configure-ai groq # optional; asks for the key with hidden input
+./scripts/demo start synthetic demo
 ```
 
-`make seed` generates 300 synthetic circulars, ingests them, builds the
-citation and supersession graph, indexes the fictional manual, embeds
-everything, extracts obligations with the rule extractor, and writes the
-retrieval gold set. The first run downloads two small models from Hugging Face
-(`BAAI/bge-small-en-v1.5`, `BAAI/bge-reranker-base`).
+Open <http://127.0.0.1:5194>. The first start creates a PostgreSQL container and applies the migrations.
 
-The default judge is **deterministic**: a rule-based stand-in that makes no
-network call, costs nothing, and is labelled "Rule-based judge (deterministic
-demo)" wherever its output appears. For real model judgements set
-`LLM_PROVIDER=groq` (or `anthropic`) and the matching key in `.env`; without a
-key the app still runs and says assessments are unavailable and why.
+The key is stored outside the repository in your configuration directory, readable only by you, and is passed only to the API process.
 
-Then open **Circulars**, pick one, choose **Start assessment**, and follow the
-run into the workspace. [docs/demo-script.md](docs/demo-script.md) is a
-five-minute guided tour.
-
-### Everything in containers
+### Once it's set up
 
 ```bash
-make up venv install db seed   # this stack's postgres, seeded from the host
-make stack-up                  # builds the api image, then the web image, and starts all three
-# open http://127.0.0.1:$WEB_PORT (8080): nginx serves the app and proxies /api to the api container
-make down                      # stops and removes this project's containers; the volumes stay
+./scripts/demo start synthetic demo
+./scripts/demo status synthetic demo
+./scripts/demo stop synthetic demo    # keeps every upload, finding and review
 ```
 
-The images install exactly the lockfiles (`npm ci`; `pip install --no-deps`
-then `pip check`). The API image is about 2.5 GB, almost all of it torch and
-the other ML wheels. To read the models from this machine's Hugging Face
-cache (read-only, offline) instead of downloading them into the stack, add
-`COMPOSE_FILE=docker-compose.yml:docker-compose.host-models.yml` to `.env`.
+`demo` is just the workspace's name. There are three kinds of workspace:
 
-### Configuration
+| Kind | Holds | Hosted model | Web port |
+| --- | --- | --- | --- |
+| `synthetic` | Documents you upload | Only for PDFs you mark as fictional or public | 5194 |
+| `private` | Documents you upload | Never | 5173 |
+| `sample` | A generated corpus of 60 fictional circulars | Never for uploads | 5173 |
 
-- **Which containers.** Compose names everything after the project,
-  `regdelta-local` unless `COMPOSE_PROJECT_NAME` says otherwise:
-  `regdelta-local-postgres-1`, volume `regdelta-local_pgdata`, and so on.
-  `make up`, `down` and `stack-up` run `make stack-check` first, which prints
-  the project, its containers (and the directory each was created from), its
-  volumes, ports and the database host commands will use, and stops if a port
-  is taken or the project's containers or volumes belong to another stack.
-- **Ports**, all on 127.0.0.1: `POSTGRES_PORT` (5432), `API_PORT` (8000; the
-  dev API and the container both publish here), `WEB_PORT` (8080, the
-  container app) and `REGDELTA_WEB_PORT` (5173, the Vite dev server).
-- **Precedence.** A variable exported in the shell wins over `.env`, which
-  wins over the defaults; this holds for the API and Python tools, Compose's
-  own settings and the Vite dev proxy. Make reads no `.env`. The api
-  container receives `.env` but not shell exports, and always uses the
-  stack's own postgres.
-- **Which database.** Either this checkout's own (`make up`), or one you
-  already run: skip `make up` and point `POSTGRES_HOST`, `POSTGRES_PORT`,
-  `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` at it. `make db`
-  creates `POSTGRES_DB` if it is missing and refuses to migrate a database
-  that holds another application's tables; `make seed` refuses one that holds
-  circulars from outside the synthetic corpus. Give the demo a database of
-  its own (for example `POSTGRES_DB=regdelta_demo`). These five variables
-  are the only database settings: every tool, migrations included, connects
-  to the database they name. `DATABASE_URL` is not supported, and every tool
-  refuses to start while it is set, so a URL left in the shell can never
-  send migrations to one database while the safety checks read another.
+[docs/operations.md](docs/operations.md) covers other ports, backups and troubleshooting.
 
-## Checks
+## Try it
+
+`data/demo/` holds a fictional circular and a fictional building safety manual.
+
+1. Open **Documents**, then **Internal policies**, and select **Upload policy**. Pick `harborlight_policy.pdf`, tick the box saying it is fictional, and select **Review extracted text**. Check the details and select **Confirm and index**.
+2. Do the same from **Circulars** with **Upload circular** and `harborlight_circular.pdf`.
+3. Select **Open circular and assess**, tick the manual, keep today's date (any date from 1 December 2026 works), choose **AI Auto** and start.
+
+With AI Auto you should see four findings:
+
+| Requirement in the circular | What the manual says | Expected finding |
+| --- | --- | --- |
+| Inspect emergency lighting every 30 days | Every 14 days | Covered: the manual is stricter |
+| Report evacuation incidents within 12 hours; drills exempt | Within 24 hours; drills exempt | Modified, and the draft keeps the drill exemption |
+| Keep inspection records for 5 years | Nothing | Evidence gap |
+| Corrective action plan within 7 days | The same | Covered |
+
+Model output can vary between runs, so read the quotes, not only the label.
+
+Without a key, choose **Rule-based comparison**. It is a word-matching demo and much weaker: on these files it finds the 24 to 12 hour change and leaves the other three as evidence gaps for you to check by hand.
+
+Then accept or reject each finding, open the **action tracker** from **Reports** to assign owners, and save a PDF revision. If you change a decision afterwards, that revision is listed as older. Save a new one to include the change.
+
+To try **Ask**, open the circular, select **Ask about this circular**, and try:
+
+- Do scheduled drills need reporting?
+- What changes must we make to comply?
+- How long must we retain inspection records?
+
+To rebuild the two PDFs, run `python scripts/make_demo_documents.py`.
+
+![The action tracker](docs/screenshots/actions.png)
+
+## How it works
+
+```mermaid
+flowchart LR
+    PDF[PDF upload] --> Parse[Parse in a<br/>limited subprocess]
+    Parse --> Confirm[Analyst confirms<br/>details]
+    Confirm --> Index[(PostgreSQL<br/>text, vectors, FTS)]
+    Index --> Retrieve[Hybrid retrieval<br/>+ reranking]
+    Retrieve --> Graph[Assessment graph<br/>one branch per requirement]
+    Graph --> Verify[Check quotes, figures<br/>and dates]
+    Verify --> Review[Analyst review]
+    Review --> Report[PDF report]
+    Client[AI client] <-->|MCP| Server[MCP server]
+    Server --> Retrieve
+    Server --> Verify
+```
+
+A few ideas do most of the work.
+
+**Offsets instead of copies.** Each stored passage keeps its character positions in the source document. A quote in a finding has to be found again at a real position, or the finding is marked as failed.
+
+**Two kinds of search.** Meaning-based search (`bge-small-en-v1.5` vectors in pgvector) and word-based search (PostgreSQL full-text) are merged with reciprocal rank fusion. A cross-encoder (`bge-reranker-base`) then reorders the best candidates.
+
+**Dates decide what counts.** An assessment has an "as of" date. Circulars that weren't issued yet or fall outside their effective period are left out, and so is one that a later circular replaces from a stated date ("with effect from 1 March", "with immediate effect"). A replacement with no date is recorded but not applied. If an assessment needs a date the documents don't give, RegDelta asks for it.
+
+**The model proposes, code checks.** The hosted model (`gpt-oss-120b` on Groq's free plan) sees only the passages retrieved for each requirement. Its output is validated against a schema and then against the sources: quotes must exist, figures, periods and dates must appear in the documents or their confirmed details, and an exception in the circular can't silently disappear from a draft. Clause numbers and circular references are read as names, so "clause 4.2" is not treated as a figure, while "4.2 hours" is. One Ask question skips the model altogether: "what must we change to comply?" is answered requirement by requirement from the two documents' own wording.
+
+[docs/architecture.md](docs/architecture.md) goes through each stage with diagrams.
+
+### Design decisions
+
+| Decision | Why | Cost |
+| --- | --- | --- |
+| pgvector in PostgreSQL, not a separate vector database | Text, vectors, dates and supersession links can be filtered in one query | Would need rethinking well before millions of passages |
+| PostgreSQL full-text search, not Elasticsearch | One service to run | `ts_rank_cd` is a simpler ranking than BM25 |
+| LangGraph for the assessment | An explicit graph with per-requirement branches and hard limits on calls, tokens and time | An extra dependency for a fairly small graph |
+| Local embedding and reranking models | Free, and documents don't leave the machine to be searched | Reranking is slow on a laptop CPU |
+| Hybrid without reranking as the search default | Answers in well under a second | Lower ranking quality until you switch reranking on |
+| Excerpts, not whole documents, to the hosted model | Less exposure and fewer tokens | A clause that retrieval misses can't be judged, which is why a miss is called an evidence gap |
+| A rule-based mode | Tests and a demo that need no key or network | It understands very little |
+| Saved reports are stored snapshots | A report that was shared can't change underneath the reader | You have to save a new revision after changing a decision |
+
+Short records of the first four are in [docs/decisions](docs/decisions).
+
+## How far to trust it
+
+The checks above catch invented quotes, unsupported figures and some dropped exceptions. They can't tell whether an interpretation is right.
+
+- It is not legal advice and not a certification of compliance. "Accept" records that the analyst agrees with a finding.
+- The figure check compares numbers, units and dates, not meaning. A real figure attached to the wrong duty can pass it, and a date written in an unusual form can be refused.
+- "Older" on a saved revision tracks decisions and clarification requests, not later edits to notes or draft wording.
+- The quality of AI findings has not been measured against expert judgement. I have checked them by hand on a few fictional document pairs.
+- "Evidence gap" means no supporting clause was found in the passages reviewed.
+- A requirement that can't be assessed marks the whole AI Auto run as failed. Checked findings are kept and the run can be resumed.
+- No OCR: a scanned PDF with no text layer is rejected. Uploads are limited to 10 MB and 80 pages.
+- There are no user accounts. The app listens only on `127.0.0.1`.
+- The free hosted plan has per-minute and daily limits.
+
+More in [docs/limitations.md](docs/limitations.md) and [docs/security.md](docs/security.md).
+
+## Using RegDelta from an AI client
+
+The [MCP](https://modelcontextprotocol.io) server lets a client such as Claude search the library, read requirements and compare them with the manuals you name. In this case the client's model does the reasoning and RegDelta checks what it sends back.
+
+Register it with Claude Code over STDIO, with the workspace already running:
 
 ```bash
-make check      # ruff, format check, mypy, backend tests, frontend typecheck/tests/build
-make e2e-db e2e # Playwright against the real API and a disposable database
-make eval       # the research evaluation (slow: see below)
+claude mcp add --transport stdio regdelta -- /absolute/path/to/RegDelta/scripts/demo mcp synthetic demo
 ```
 
-`REGDELTA_WEB_URL=http://127.0.0.1:$WEB_PORT make e2e` runs the same
-Playwright suite against the containerised app instead of starting its own
-servers (the database must hold the seeded E2E data).
+| Tools | What they do | Saves anything? |
+| --- | --- | --- |
+| `list_documents`, `search_circulars`, `get_obligations`, `as_of_lookup` | Read the library, optionally as of a date | No |
+| `prepare_assessment`, `search_policy_evidence` | Give the client the requirements and the chosen manuals' clauses | No |
+| `preview_policy_evidence` | Compare text the client read from an attached file | No |
+| `get_assessment_status`, `get_assessment` | Read saved assessments | No |
+| `submit_assessment`, `export_report` | Save a checked draft, or a PDF report | Yes, after you confirm |
+| `start_assessment`, `import_document`, `publish_document` | Run RegDelta's own AI assessment, or add a fictional PDF | Yes, after you confirm |
 
-CI (`.github/workflows/ci.yml`) runs the fast gates, a hybrid-retrieval
-regression gate on a small corpus, and the end-to-end suite; the full
-evaluation is a separate, manual workflow.
+A prompt to try after the walkthrough above:
 
-## Evaluation, briefly
+> Use the regdelta tools. Find the Harborlight circular, prepare an assessment against the Harborlight manual as of today, check the evidence for each requirement, and submit your draft. Then export a redacted report.
 
-Retrieval is measured in four modes (dense, lexical, hybrid, hybrid + rerank)
-on one fixed query manifest, with refusal reported beside ranking quality and
-per-query latency measured warm. The labels come from the synthetic corpus's
-citation graph, so they are template-derived, not human judgements, and the
-numbers say nothing about performance on real SEBI circulars.
+Writes use MCP elicitation, so a client without it can read but not change anything. A submitted draft appears in the web app marked as coming from an external client, with no decision recorded, and the model name the client reports is stored as unverified.
 
-On the 120-query sample (2026-10-15), reranking raised Recall@10 from 0.650
-(hybrid) to 0.758, paired difference +0.108 (95% interval +0.059 to +0.164).
-It refused 15 of 15 out-of-scope questions and none of the 135 answerable
-ones. The cost is a median of 56 s per query on a 2015 laptop CPU, against
-47 ms for hybrid; a later eight-query benchmark under heavier load measured
-62 s against 0.10 s, so the search page defaults to Hybrid and offers
-reranking as an explicit, slower mode with a clock and Cancel. Fusing dense
-with lexical did not beat lexical alone on this corpus.
-[docs/evaluation.md](docs/evaluation.md) explains the method and its limits;
-[docs/evaluation-results.md](docs/evaluation-results.md) holds the generated
-tables with full provenance.
+**Over HTTP.** The server can also listen on `127.0.0.1:8064` with a one-hour token scoped to read, draft or manage (`mcp-token`, `mcp-http`, `mcp-revoke`). For a web client there is a temporary tunnel setup that exposes only the read tools of a separate demo workspace. I have tested that server on this computer only; the connection from Claude on the web itself is not verified yet.
 
-A small real-source corpus (18 official SEBI documents, fetched by
-`python -m ingestion.scrape_sebi`, not redistributed) and an annotation
-workflow are in place for independent retrieval-relevance labels. Its
-candidate labels were drafted by a model and remain provisional; human review
-is pending, so no real-corpus accuracy is claimed. Whether findings are
-supported by their evidence is a separate question with its own review
-workflow (`evaluation/support_review.py`): 45 findings (41 deterministic and four Groq) are exported for it,
-and none has been reviewed.
+**Attached files.** Claude's custom connectors can't pass a file to a tool. For a result tied to the real document, upload the PDF in the web app first. For a quick look at an attached circular, the client can send the requirements it read to `preview_policy_evidence`; the result is labelled as client-extracted and unverified, and nothing is saved.
 
-## Documentation
+ChatGPT offers custom MCP connectors on Business, Enterprise and Edu workspaces. I haven't tested RegDelta with it.
 
-- [docs/architecture.md](docs/architecture.md): layers, data flow, the offset
-  contract, retrieval, the agent and its limits, the live trace, security.
-- [docs/evaluation.md](docs/evaluation.md): what is measured, how, and what
-  it does not show.
-- [docs/limitations.md](docs/limitations.md): what RegDelta does not do.
-- [DESIGN.md](DESIGN.md) and [PRODUCT.md](PRODUCT.md): the interface's design
-  system and product brief.
-- [docs/reading-guide.md](docs/reading-guide.md): the source in reading order.
-- [docs/interview-narratives.md](docs/interview-narratives.md): two
-  engineering stories from this repository.
-- [docs/maintenance/regdelta-cleanup-ledger.md](docs/maintenance/regdelta-cleanup-ledger.md):
-  the 2026-10 repair, item by item, with its evidence.
+Setup for each transport, the full tool table and error messages are in [docs/mcp.md](docs/mcp.md). The passages these tools return go to whatever model your client uses.
 
-## Stack
+## Results
 
-FastAPI, SQLAlchemy 2 (async, psycopg 3), Alembic, PostgreSQL 16 with
-pgvector, sentence-transformers on CPU, LangGraph, an MCP server (fastmcp);
-React 18, TypeScript, Vite, Tailwind, TanStack Query, React Router, Recharts,
-Lucide; Vitest and Playwright.
+Retrieval was measured on 120 queries over a corpus of 300 generated circulars, on an i5-5300U laptop (15 October 2026):
+
+| Mode | Recall@10 | MRR@10 | Median time per query |
+| --- | ---: | ---: | ---: |
+| Vector only | 0.250 | 0.074 | 48 ms |
+| Full-text only | 0.658 | 0.353 | 5 ms |
+| Hybrid | 0.650 | 0.388 | 47 ms |
+| Hybrid + reranking | 0.758 | 0.545 | 56 s |
+
+Reranking helps clearly. Fusing vectors with full-text did not beat full-text alone on this corpus, mostly because generated circulars look very alike to a small embedding model. The reranked mode also refused all 15 out-of-scope questions in the test set and none of the 135 answerable ones.
+
+The labels come from citations the corpus generator wrote, so these numbers compare configurations on one fixed corpus. They say nothing about accuracy on real regulations. [docs/evaluation.md](docs/evaluation.md) has the method and [docs/evaluation-results.md](docs/evaluation-results.md) the full tables.
+
+The rule-based extractor finds all 132 obligations planted in 30 generated circulars. Its patterns and the generator's templates describe the same sentences, so treat that as a regression test.
+
+## Development and tests
+
+For working on the code with auto-reload, use the Make targets. They have their own database settings, read from `.env`:
+
+```bash
+cp .env.example .env   # choose free ports
+make setup db seed
+make dev-api           # terminal 1
+make dev-web           # terminal 2, http://127.0.0.1:5173
+```
+
+Checks:
+
+```bash
+make check       # ruff, mypy, backend tests, frontend lint, types, tests and build
+POSTGRES_DB=regdelta_test PYTHONPATH=backend:. python -m pytest mcp_server/test_server.py
+make e2e-db e2e  # Playwright against the real API and a disposable database
+make eval-gate   # fails if hybrid retrieval gets worse on the CI corpus
+make eval        # the full retrieval evaluation; takes hours on a laptop
+```
+
+CI runs all of these except `make eval` on pull requests and pushes to `main`.
+
+On 14 December 2026 these passed locally: 771 backend and MCP tests with 1 skipped, 50 frontend unit tests, and 25 browser tests in Chromium and the same 25 in WebKit. These show the code does what the tests describe, not that the analysis is correct.
+
+## Repository layout
+
+```text
+backend/       FastAPI app: routers, services, repositories, models, Alembic migrations, tests
+  app/ai/      extraction, retrieval, assessment graph, verification, provider gateway
+frontend/      React and TypeScript web app, unit tests, Playwright tests
+ingestion/     synthetic corpus generator and the ingestion pipeline
+evaluation/    retrieval, extraction and refusal suites, results and baseline
+mcp_server/    MCP tools, permissions and confirmations
+scripts/       the demo launcher and the demo PDF generator
+data/          demo documents, synthetic corpus, real-source manifest
+docs/          architecture, MCP, evaluation, security, operations, limitations, decisions
+```
+
+Built with FastAPI, SQLAlchemy 2 (async, psycopg 3), Alembic, PostgreSQL 16 with pgvector, sentence-transformers, LangGraph, FastMCP, React 18, Vite, TanStack Query and Tailwind. [DESIGN.md](DESIGN.md) and [PRODUCT.md](PRODUCT.md) describe the interface and what it is for.
+
+## What this project exercises
+
+It brings together several parts of an AI and data science degree in one system: information retrieval and its metrics, embeddings and reranking, using a language model under constraints and checking its output, database design with time-dependent data, and evaluating a system honestly, including saying which parts haven't been measured.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The bundled fonts (Charis SIL, Public Sans) are
-under the SIL Open Font License. Official SEBI documents are fetched from
-sebi.gov.in by the user and are not part of this repository.
+MIT, see [LICENSE](LICENSE). The bundled fonts (Charis SIL, Public Sans) are under the SIL Open Font License. Official SEBI documents, if you fetch them, come from sebi.gov.in and are not part of this repository.

@@ -35,9 +35,9 @@ def test_blank_key_counts_as_missing() -> None:
     assert ready is False
 
 
-def test_key_for_the_selected_provider_is_enough() -> None:
+def test_legacy_key_does_not_authorize_hosted_processing() -> None:
     settings = _settings(llm_provider="groq", groq_api_key="gsk-test-placeholder")
-    assert settings.provider_readiness() == (True, None)
+    assert settings.provider_readiness()[0] is False
     assert settings.effective_model == settings.llm_model
 
 

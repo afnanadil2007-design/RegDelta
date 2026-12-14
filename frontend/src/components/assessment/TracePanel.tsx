@@ -12,6 +12,8 @@ const NODE: Record<string, string> = {
   verify_grounding: "Locate quotes",
   synthesize_memo: "Write memo",
   assess_obligation: "Assess obligation",
+  hosted_comparison: "Hosted comparison",
+  wait_for_quota: "Waiting for the one-minute quota",
 };
 
 const STATUS: Record<StepStatus, { word: string; icon: React.ReactNode }> = {
@@ -58,7 +60,7 @@ export function TracePanel({ steps, live }: { steps: AgentStep[]; live: boolean 
             }.`}
       </p>
       {steps.length > 0 ? (
-        <div role="region" aria-label="Agent trace" tabIndex={0} className="overflow-x-auto">
+        <div role="region" aria-label="Processing steps" tabIndex={0} className="overflow-x-auto">
           <table className="w-full min-w-[720px] table-fixed border-collapse text-sm">
             <colgroup>
               <col className="w-12" />
@@ -116,6 +118,30 @@ export function TracePanel({ steps, live }: { steps: AgentStep[]; live: boolean 
                     </td>
                     <td className={cn("px-2 py-1.5 break-words", step.error && "text-error")}>
                       {step.error ?? step.summary ?? ""}
+                      {step.validation && (
+                        <p className="mt-1 text-xs text-ink-soft">
+                          Validation {step.validation}
+                          {step.quota_wait_seconds != null &&
+                            ` · Quota wait ${formatDuration(step.quota_wait_seconds * 1_000)}`}
+                        </p>
+                      )}
+                      {step.receipts?.map((receipt, index) => (
+                        <p key={index} className="mt-1 text-xs text-ink-soft">
+                          {[
+                            receipt.provider,
+                            receipt.model,
+                            receipt.outcome.replaceAll("_", " "),
+                            receipt.http_status && `HTTP ${receipt.http_status}`,
+                            receipt.upstream_request_id,
+                            receipt.tokens_in != null && receipt.tokens_out != null
+                              ? `${receipt.tokens_in} input / ${receipt.tokens_out} output tokens`
+                              : "Provider usage unknown",
+                            receipt.transport === "test_transport" && "Controlled transport",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      ))}
                       {step.tokens > 0 ? (
                         <span className="block text-xs text-ink-soft">
                           {formatInteger(step.tokens)} tokens

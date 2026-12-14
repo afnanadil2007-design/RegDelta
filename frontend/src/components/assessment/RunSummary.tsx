@@ -16,7 +16,10 @@ function costPhrase(run: AssessmentSummary): string {
     : `at least ${value} (${plural(usage.unpriced_calls, "unpriced call")})`;
 }
 
-/** The run's facts as one line under the title, so the evidence keeps the fold. */
+/**
+ * What an analyst needs before reading the findings. Who judged, what it cost and
+ * how long it took stay one click away.
+ */
 export function RunFacts({ run }: { run: AssessmentSummary }) {
   const counts = run.counts;
   const finished = run.completed_at
@@ -27,22 +30,47 @@ export function RunFacts({ run }: { run: AssessmentSummary }) {
       ? `${plural(counts.total, "finding")} so far (${counts.assessed_obligations} of ${plural(run.obligation_count, "obligation")})`
       : `${plural(counts.total, "finding")} for ${plural(run.obligation_count, "obligation")}`;
   const parts = [
-    providerLabel(run.provider),
     findings,
-    `quotes located ${counts.quote_verified} of ${counts.total}`,
-    `decided ${counts.decision_accepted + counts.decision_rejected} of ${counts.total}`,
-    costPhrase(run),
-    finished === null
-      ? `started ${formatDateTime(run.created_at)}`
-      : `${formatDuration(finished)}, finished ${formatDateTime(run.completed_at)}`,
+    `${counts.decision_accepted + counts.decision_rejected} of ${counts.total} decided`,
+    run.provider?.deterministic
+      ? "Rule-based comparison, not AI"
+      : run.provider?.name === "external_mcp"
+        ? "Analysed by an external AI client"
+        : "AI-assisted, review before use",
+  ];
+  const details = [
+    ["Analysis by", providerLabel(run.provider, run.attempted_providers)],
+    ["Quotations found in source", `${counts.quote_verified} of ${counts.total}`],
+    ["Cost", costPhrase(run)],
+    [
+      finished === null ? "Started" : "Finished",
+      finished === null
+        ? formatDateTime(run.created_at)
+        : `${formatDateTime(run.completed_at)}, after ${formatDuration(finished)}`,
+    ],
   ];
   return (
-    <p className="text-sm text-ink-soft">
-      <span className="font-semibold text-ink">{RUN_STATUS[run.status].label}</span>
-      {parts.map((part) => (
-        <span key={part}> · {part}</span>
-      ))}
-    </p>
+    <>
+      <span className="block text-sm text-ink-soft">
+        <span className="font-semibold text-ink">
+          {run.cancel_requested && run.status === "FAILED" ? "Canceled" : RUN_STATUS[run.status].label}
+        </span>
+        {parts.map((part) => (
+          <span key={part}> · {part}</span>
+        ))}
+      </span>
+      <details className="text-sm text-ink-soft">
+        <summary className="w-fit">Run details</summary>
+        <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+          {details.map(([term, value]) => (
+            <span key={term} className="contents">
+              <span>{term}</span>
+              <span className="break-words text-ink">{value}</span>
+            </span>
+          ))}
+        </span>
+      </details>
+    </>
   );
 }
 
@@ -111,7 +139,11 @@ export function RunNotices({
   }
   if (run.status === "FAILED") {
     notices.push(
-      <Notice key="failed" tone="error" title="The run failed">
+      <Notice
+        key="failed"
+        tone={run.cancel_requested ? "warning" : "error"}
+        title={run.cancel_requested ? "Assessment canceled" : "The run failed"}
+      >
         {run.status_detail ?? "The run stopped on an error."} Findings stored before the failure are shown.
       </Notice>,
     );

@@ -8,13 +8,14 @@ fusion compares like with like.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import ScalarSelect, Select, and_, func, select
+from sqlalchemy import ColumnElement, Select, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.corpus import Chunk, Circular, Supersession
-from app.db.models.enums import REMOVES_FROM_FORCE
+from app.db.models.documents import LibraryDocument
+from app.repositories.temporal import circular_exclusion, regulatory_today
 
 
 @dataclass
@@ -26,52 +27,94 @@ class SearchFilters:
     date_from: date | None = None
     date_to: date | None = None
     doc_type: str | None = None
+    include_out_of_force: bool = False
+    circular_id: int | None = None
+    shareable_only: bool = False
 
 
-def _superseded_subquery(as_of: date) -> ScalarSelect[int]:
-    """Circular ids not in force on ``as_of``.
-
-    A circular is out of force when a *resolved* edge that supersedes or
-    rescinds it took effect on or before the given date. Amendment edges do
-    not count: an amended circular remains in force as modified.
-    """
-    return (
-        select(Supersession.superseded_circular_id)
-        .where(
-            Supersession.superseded_circular_id.is_not(None),
-            Supersession.resolved.is_(True),
-            Supersession.supersession_type.in_(REMOVES_FROM_FORCE),
-            Supersession.effective_date.is_not(None),
-            Supersession.effective_date <= as_of,
-        )
-        .scalar_subquery()
+def shareable_document() -> ColumnElement[bool]:
+    return (LibraryDocument.classification == "synthetic") | (
+        (LibraryDocument.classification == "public")
+        & (LibraryDocument.kind == "circular")
+        & LibraryDocument.reviewed_metadata["source_url"].astext.is_not(None)
     )
+
+
+def shareable_circular() -> ColumnElement[bool]:
+    uploaded = exists().where(LibraryDocument.circular_id == Circular.id)
+    approved = exists().where(
+        LibraryDocument.circular_id == Circular.id,
+        shareable_document(),
+        LibraryDocument.status == "ready",
+    )
+    return approved | (~uploaded & Circular.source_url.startswith("synthetic://"))
 
 
 def apply_filters(stmt: Select, filters: SearchFilters) -> Select:
     """Attach metadata + temporal predicates to a chunk query."""
-    conditions = []
+    conditions: list[ColumnElement[bool]] = [
+        circular_exclusion(
+            filters.as_of or regulatory_today(),
+            allow_unknown_issue=filters.as_of is None,
+            include_out_of_force=filters.include_out_of_force,
+        ).is_(None),
+    ]
+    if filters.shareable_only:
+        conditions.append(shareable_circular())
     if filters.department:
         conditions.append(Circular.department == filters.department)
     if filters.doc_type:
         conditions.append(Circular.doc_type == filters.doc_type)
+    if filters.circular_id is not None:
+        conditions.append(Circular.id == filters.circular_id)
     if filters.date_from:
         conditions.append(Circular.issue_date >= filters.date_from)
     if filters.date_to:
         conditions.append(Circular.issue_date <= filters.date_to)
-    if filters.as_of:
-        # Only documents that existed by as_of, and were not yet superseded.
-        conditions.append(Circular.issue_date <= filters.as_of)
-        conditions.append(Chunk.circular_id.notin_(_superseded_subquery(filters.as_of)))
-
-    if conditions:
-        stmt = stmt.where(and_(*conditions))
-    return stmt
+    return stmt.where(*conditions)
 
 
 class SearchRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def exact_circular_chunks(
+        self, number: str, filters: SearchFilters, limit: int
+    ) -> list[Chunk] | None:
+        """Return eligible passages for a known circular number, in source order."""
+        if not 0 < len(number) <= 255:
+            return None
+        candidates = select(Circular.id).where(
+            Circular.circular_number.in_((number, number.upper()))
+        )
+        if filters.shareable_only:
+            candidates = candidates.where(shareable_circular())
+        ids = (await self.session.scalars(candidates)).all()
+        if not ids:
+            return None
+        stmt = (
+            select(Chunk)
+            .join(Circular, Circular.id == Chunk.circular_id)
+            .where(Circular.id.in_(ids))
+        )
+        stmt = apply_filters(stmt, filters).order_by(Chunk.order_index, Chunk.id).limit(limit)
+        return list((await self.session.scalars(stmt)).all())
+
+    async def library_revision(self) -> tuple[datetime | None, int | None, int | None]:
+        row = (
+            await self.session.execute(
+                select(
+                    func.greatest(
+                        func.max(LibraryDocument.indexed_at),
+                        func.max(LibraryDocument.archived_at),
+                        func.max(LibraryDocument.corrected_at),
+                    ),
+                    select(func.max(Circular.id)).scalar_subquery(),
+                    select(func.max(Supersession.id)).scalar_subquery(),
+                )
+            )
+        ).one()
+        return row[0], row[1], row[2]
 
     async def dense(
         self, embedding: list[float], filters: SearchFilters, limit: int
@@ -106,8 +149,7 @@ class SearchRepository:
     async def excluded_by_temporal_filter(self, chunk_ids: list[int], as_of: date) -> list[int]:
         """Which of these chunks the as_of filter would remove.
 
-        Used to populate the UI banner: results that *would* have ranked but
-        were dropped because their circular was superseded by that date.
+        Used to populate the UI banner for sources that would have ranked.
         """
         if not chunk_ids or as_of is None:
             return []
@@ -116,7 +158,7 @@ class SearchRepository:
             .join(Circular, Circular.id == Chunk.circular_id)
             .where(
                 Chunk.id.in_(chunk_ids),
-                Chunk.circular_id.in_(_superseded_subquery(as_of)),
+                circular_exclusion(as_of).is_not(None),
             )
         )
         return [int(r[0]) for r in (await self.session.execute(stmt)).all()]

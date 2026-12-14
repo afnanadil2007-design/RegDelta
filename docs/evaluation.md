@@ -53,6 +53,11 @@ database built from the same corpus.
   gold file's SHA-256 and the runner refuses a mismatched pair.
 - **Same code as the product.** Each query goes through the `retrieve()` the
   API uses, with only `mode` varied.
+- **Everything indexed is searchable.** The product's search leaves out
+  circulars that have since been superseded. Many gold queries cite exactly
+  those, so the evaluation switches that filter off and measures relevance
+  alone. Date eligibility is covered by tests, not by these scores. The
+  2026-10-15 tables were measured before the filter became the default.
 - **Threshold off for ranking.** The refusal threshold is not applied while
   ranking is scored, so all modes are compared on the same lists; refusal is
   then computed from the same run by applying the threshold rule to the
@@ -160,10 +165,11 @@ through that bug are kept, labelled, in `evaluation/results/historical/`.
 
 ## Extraction and quote location
 
-The extraction suite compares the rule extractor (`rules-v2`) with the
+The extraction suite compares the rule extractor with the
 obligations the generator planted in 30 synthetic circulars. On 2026-10-15
-(commit `9b50ce0`, evaluated sources clean) it scored precision 1.000 and recall 1.000 (132 of 132;
-`evaluation/results/suites/evaluation_extraction.md`). Read that as a
+(commit `9b50ce0`, `rules-v2`) it scored precision 1.000 and recall 1.000 (132 of 132;
+`evaluation/results/suites/evaluation_extraction.md`), and `rules-v3` scored the same when
+rerun on 2026-12-13. Read that as a
 regression check, not as accuracy: the extractor's rules and the generator's
 templates describe the same sentences.
 

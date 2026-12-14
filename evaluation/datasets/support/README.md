@@ -97,7 +97,6 @@ judge exists in this repository; the comparison is ready for one.
 
 ## Adding real-model findings
 
-After a real-provider assessment (see `docs/demo-script.md`, provider smoke
-run), export it the same way: `python -m evaluation.support_review export
+After a real-provider assessment (for example `make provider-smoke`), export it the same way: `python -m evaluation.support_review export
 --run <run_id>`. Its records are grouped as `real model` and reported apart
 from the deterministic ones.

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { circularByNumber, PINNED_CIRCULAR } from "./helpers";
+import { circularByNumber, PINNED_AS_OF, PINNED_CIRCULAR, PINNED_POLICY_NAME } from "./helpers";
 
 /**
  * The analyst's whole path, against the real API: find a circular, read its
@@ -22,13 +22,16 @@ test("circular → obligation → assessment → evidence → decision → refre
   await expect(page.locator("[data-mark=obligation]").first()).toBeVisible();
 
   // Start the assessment; the workspace opens on the new run.
+  await page.getByLabel("Assessment date").fill(PINNED_AS_OF);
+  await page.getByRole("checkbox", { name: PINNED_POLICY_NAME }).check();
+  await page.getByLabel("Analysis mode").selectOption("rules");
   await page.getByRole("button", { name: "Start assessment" }).click();
   await expect(page).toHaveURL(/\/assessments\/[0-9a-f-]{36}/);
   const runUrl = page.url();
 
   // The run finishes with the deterministic judge; findings arrive on the way.
   await expect(page.getByText("Completed", { exact: true })).toBeVisible({ timeout: 360_000 });
-  await expect(page.getByText(/Rule-based judge \(deterministic demo\)/).first()).toBeVisible();
+  await expect(page.getByText(/Rule-based comparison, not AI/)).toBeVisible();
 
   // Evidence: pick the second finding; both documents show its located quote.
   const options = page.getByRole("option");
@@ -53,7 +56,7 @@ test("circular → obligation → assessment → evidence → decision → refre
   await expect(accept).toHaveAttribute("aria-pressed", "false");
   await accept.click();
   await expect(accept).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("status").filter({ hasText: "Accepted. Saved." })).toBeAttached();
+  await expect(page.getByRole("status").filter({ hasText: "Accepted. Saved." })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("button", { name: "Accept" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("option", { selected: true })).toContainText("Accepted");

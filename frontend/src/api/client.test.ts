@@ -21,6 +21,14 @@ async function failure(): Promise<ApiRequestError> {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("accepts a successful response without a body", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 204 })),
+  );
+  await expect(apiFetch<void>("/documents/example", { method: "DELETE" })).resolves.toBeUndefined();
+});
+
 describe("apiFetch error mapping", () => {
   it("keeps the API's own error code and message", async () => {
     respond('{"error":{"code":"provider_unavailable","message":"Set GROQ_API_KEY.","detail":null}}', 503);

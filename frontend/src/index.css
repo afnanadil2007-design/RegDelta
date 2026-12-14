@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Tokens: see DESIGN.md. One light theme; contrast pairs are tabulated there. */
+/* The light palette follows the original lexicon. The masthead stays navy in both themes. */
 :root {
   --desk: #e2ded4;
   --paper: #faf8f3;
@@ -25,7 +25,37 @@
   --covered-tint: #dff0e6;
   --none: #6b4f3a;
   --none-tint: #efe8e1;
+  --masthead: #1c2230;
+  --masthead-rule: #3d4656;
+  --masthead-text: #fffdf6;
+  --masthead-muted: #c9c3b4;
   color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --desk: #151a23;
+  --paper: #202733;
+  --paper-raised: #282f3d;
+  --ink: #f4eee1;
+  --ink-soft: #c4bdaf;
+  --ink-faint: #9da8b9;
+  --rule: #465060;
+  --highlight: #594925;
+  --focus: #dbbd7e;
+  --error: #ffb5bf;
+  --error-tint: #482d39;
+  --conflict: #f7b19d;
+  --conflict-tint: #492c29;
+  --modified: #f0cd86;
+  --modified-tint: #40351f;
+  --new: #b7c9ff;
+  --new-tint: #303d60;
+  --covered: #a0dfba;
+  --covered-tint: #233d34;
+  --none: #e2c6ad;
+  --none-tint: #3f352e;
+  --masthead: #101620;
+  color-scheme: dark;
 }
 
 @layer base {
@@ -69,6 +99,12 @@
   mark {
     background: var(--highlight);
     color: inherit;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .masthead :focus-visible {
+    outline-color: var(--masthead-text);
   }
 }
 

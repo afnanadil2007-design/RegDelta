@@ -199,7 +199,11 @@ async def _hybrid_retriever(query: str) -> list[str]:
 
     async with get_sessionmaker()() as session:
         result = await retrieve(
-            session, query, mode=RetrievalMode.HYBRID, filters=SearchFilters(), top_k=20
+            session,
+            query,
+            mode=RetrievalMode.HYBRID,
+            filters=SearchFilters(include_out_of_force=True),
+            top_k=20,
         )
         numbers = dict((await session.execute(select(Circular.id, Circular.circular_number))).all())
     ranked: list[str] = []

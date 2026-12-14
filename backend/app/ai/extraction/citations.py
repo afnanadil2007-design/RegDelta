@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Literal
 
 # --- reference formats --------------------------------------------------
 #
@@ -59,6 +60,23 @@ _DATED = re.compile(
     re.IGNORECASE,
 )
 
+_EFFECT = re.compile(
+    r"\b(?:(?:with\s+effect\s+from|effective\s+(?:from|on)|"
+    r"(?:superseded|rescinded|withdrawn|repealed)\s+from)\s+"
+    r"(?P<anchor>the\s+date\s+of\s+this\s+circular|"
+    r"\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|"
+    r"[A-Z][a-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+[A-Z][a-z]+,?\s+\d{4})|"
+    r"with\s+immediate\s+effect)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+_NAMED_PART = re.compile(
+    r"\b(?:paragraphs?|sections?|clauses?|chapters?|schedules?|annex(?:es|ures?)?)"
+    r"\s*[-–]?\s*\(?(?:\d+[A-Za-z0-9().-]*|[IVXLCDM]+|[A-Z])\)?\s+(?:of|to)\b",
+    re.IGNORECASE,
+)
+_LIMITED_EXTENT = re.compile(r"\b(?:to\s+the\s+(?:following\s+)?extent|insofar\s+as)\b", re.I)
+
 # Language that asserts one circular displaces another.
 _SUPERSESSION_CUES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bshall\s+supersede\b", re.I), "supersedes"),
@@ -87,6 +105,7 @@ _SUPERSESSION_CUES: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _DATE_FORMATS = (
+    "%Y-%m-%d",
     "%B %d, %Y",
     "%B %d %Y",
     "%d %B %Y",
@@ -185,3 +204,48 @@ def detect_supersession(text: str) -> str | None:
         if pattern.search(text):
             return kind
     return None
+
+
+def reference_statement(text: str, reference_start: int) -> str:
+    """Find the sentence containing the source reference."""
+    start = 0
+    end = len(text)
+    for boundary in _SENTENCE_BOUNDARY.finditer(text):
+        if boundary.end() <= reference_start:
+            start = boundary.end()
+        else:
+            end = boundary.start()
+            break
+    return text[start:end]
+
+
+def reference_relationship(statement: str) -> str | None:
+    kind = detect_supersession(statement)
+    if kind in {"supersedes", "rescinds"} and (
+        _NAMED_PART.search(statement) or _LIMITED_EXTENT.search(statement)
+    ):
+        return "partial"
+    return kind
+
+
+def relationship_effective_date(
+    evidence: str, issue_date: date | None, own_number: str | None = None
+) -> tuple[date | None, Literal["explicit_date", "issue_date_from_source"] | None]:
+    """Require one reference and one unconditional effective-date anchor."""
+    # The document's own number, printed in its header, is not a second target.
+    others = [ref for ref in find_references(evidence) if ref.normalised != own_number]
+    if len(others) != 1 or re.search(
+        r"\b(?:proposed?|would|may|might|unless|subject\s+to|only\s+if|not|excluding)\b",
+        evidence,
+        re.IGNORECASE,
+    ):
+        return None, None
+    matches = list(_EFFECT.finditer(evidence))
+    if len(matches) != 1:
+        return None, None
+    anchor = matches[0]["anchor"]
+    # "With immediate effect" is the issue date said another way.
+    if anchor is None or " ".join(anchor.lower().split()) == "the date of this circular":
+        return (issue_date, "issue_date_from_source") if issue_date else (None, None)
+    effective = parse_date_token(anchor)
+    return (effective, "explicit_date") if effective else (None, None)

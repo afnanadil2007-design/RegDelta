@@ -14,6 +14,7 @@ Two corpora live side by side and never share a directory:
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -36,6 +37,8 @@ class CorpusPaths:
 
 def corpus_paths(name: CorpusName) -> CorpusPaths:
     root = _CORPUS_DIRS[name]
+    if name == "synthetic" and (local := os.environ.get("REGDELTA_SYNTHETIC_DIR")):
+        root = Path(local)
     return CorpusPaths(root=root, pdf_dir=root / "pdf", manifest=root / "manifest.jsonl")
 
 

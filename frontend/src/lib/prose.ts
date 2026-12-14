@@ -46,21 +46,40 @@ function splitLines(segments: Segment[]): Segment[][] {
   return lines;
 }
 
+/** A short first line with no verb of duty or end stop, followed by a new sentence. */
+function isLeadHeading(line: string, next: string | undefined): boolean {
+  const text = line.trim();
+  return (
+    text.length <= 60 &&
+    /^[A-Z]/.test(text) &&
+    !/[.,;:]$/.test(text) &&
+    !/\b(shall|must|should|may|will)\b/.test(text) &&
+    /^[A-Z]/.test(next?.trim() ?? "")
+  );
+}
+
 /**
  * Group lines into blocks: blank lines end a paragraph, soft wraps become a
  * space (marked when both sides belong to the same span, so a highlight does
  * not break at a line end), ``#`` lines are headings, ``-`` lines are items.
  * ``keepLines`` treats every line as its own paragraph (generated text such
- * as the memo, where a line break is meaningful).
+ * as the memo, where a line break is meaningful). ``leadHeading`` sets a
+ * clause's own title apart from its text.
  */
 export function toBlocks(
   segments: Segment[],
-  { stripPrefix, keepLines = false }: { stripPrefix?: RegExp; keepLines?: boolean } = {},
+  {
+    stripPrefix,
+    keepLines = false,
+    leadHeading = false,
+  }: { stripPrefix?: RegExp; keepLines?: boolean; leadHeading?: boolean } = {},
 ): Block[] {
   const blocks: Block[] = [];
   let current: Block | null = null;
   let first = true;
-  for (let line of splitLines(segments)) {
+  const lines = splitLines(segments);
+  for (const [index, source] of lines.entries()) {
+    let line = source;
     let plain = line.map((s) => s.text).join("");
     if (first && stripPrefix) {
       const match = stripPrefix.exec(plain);
@@ -69,11 +88,17 @@ export function toBlocks(
         plain = plain.slice(match[0].length);
       }
     }
-    first = false;
     if (!plain.trim()) {
+      first = false;
       current = null;
       continue;
     }
+    if (first && leadHeading && isLeadHeading(plain, lines[index + 1]?.map((s) => s.text).join(""))) {
+      first = false;
+      blocks.push({ kind: "heading", parts: [...line] });
+      continue;
+    }
+    first = false;
     const heading = /^#{1,6}\s+/.exec(plain);
     if (heading) {
       blocks.push({ kind: "heading", parts: dropPrefix(line, heading[0].length) });

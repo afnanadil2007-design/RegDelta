@@ -74,9 +74,10 @@ export function ImpactLegend({
 }
 
 function entryLabel(finding: Finding): string {
-  return finding.clause_number
-    ? `${finding.clause_number} ${finding.clause_heading ?? ""}`.trim()
-    : "No clause";
+  if (!finding.clause_number) return "No clause";
+  return finding.clause_heading
+    ? `${finding.clause_number} ${finding.clause_heading}`
+    : `Clause ${finding.clause_number}`;
 }
 
 /**

@@ -25,12 +25,13 @@ frontend/playwright-report/
 # Model caches. sentence-transformers downloads to ~/.cache/huggingface by
 # default; these cover a cache pointed inside the checkout. Anchored to the
 # repo root: an unanchored `models/` once matched backend/app/db/models/ and
-# kept the ORM package out of git (see docs/maintenance/).
+# kept the ORM package out of git.
 /.cache/
 /models/
 
 # Local run artifacts (logs, screenshots, eval scratch output)
 /.artifacts/
+/.local/
 
 # Corpus PDFs: synthetic ones are regenerated from the seed, real ones are
 # fetched from the regulator. Only the manifests are committed.

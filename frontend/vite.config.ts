@@ -11,7 +11,7 @@ import { defineConfig, loadEnv } from "vite";
 // dev server. Test configuration lives in vitest.config.ts.
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(__dirname, ".."), "");
-  const api = env.REGDELTA_API_URL || `http://127.0.0.1:${env.API_PORT || 8000}`;
+  const api = env.REGDELTA_API_URL || `http://127.0.0.1:${env.API_PORT || 8040}`;
   const proxy = { "/api": { target: api, changeOrigin: true } };
   return {
     plugins: [react()],

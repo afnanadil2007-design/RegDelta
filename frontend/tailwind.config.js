@@ -1,6 +1,5 @@
 /** @type {import('tailwindcss').Config} */
-// Tokens mirror DESIGN.md. Colours are CSS variables (src/index.css) so the
-// single light theme is defined in one place.
+// Colours are CSS variables in src/index.css, shared across editorial themes.
 export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
@@ -25,6 +24,10 @@ export default {
         raised: "var(--paper-raised)",
         ink: { DEFAULT: "var(--ink)", soft: "var(--ink-soft)", faint: "var(--ink-faint)" },
         rule: "var(--rule)",
+        masthead: "var(--masthead)",
+        "masthead-rule": "var(--masthead-rule)",
+        "masthead-text": "var(--masthead-text)",
+        "masthead-muted": "var(--masthead-muted)",
         highlight: "var(--highlight)",
         focus: "var(--focus)",
         error: { DEFAULT: "var(--error)", tint: "var(--error-tint)" },
@@ -45,7 +48,7 @@ export default {
         sans: ['"Public Sans Variable"', "system-ui", "sans-serif"],
         serif: ['"Charis SIL"', "Georgia", "serif"],
       },
-      borderRadius: { control: "3px" },
+      borderRadius: { control: "6px" },
       maxWidth: { measure: "62ch" },
       boxShadow: { float: "0 8px 24px rgb(28 34 48 / 0.16)" },
     },

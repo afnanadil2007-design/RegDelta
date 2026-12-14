@@ -10,7 +10,7 @@ from app.ai import deterministic
 from app.ai.extraction.schemas import JudgedImpact, ObligationExtraction
 from app.ai.gateway import GatewayError, LLMGateway
 from app.ai.prompts import render_prompt
-from app.ai.verification.grounding import verify_judgement
+from app.ai.verification.grounding import reported_quantities, verify_judgement
 from app.core.config import Settings
 
 CLAUSE_C3 = (
@@ -95,8 +95,8 @@ def test_memo_summary_says_what_was_checked_and_never_verified() -> None:
         )
     )
     assert (
-        "Summary: 3 finding(s) for N/1: 2 whose quotations were found in their sources, "
-        "1 with no clause to compare." in memo
+        "Summary: 3 finding(s) for N/1: 2 compared with a quoted policy clause, "
+        "1 where the rules established no covering clause." in memo
     )
     assert "verified" not in memo.lower()
 
@@ -143,3 +143,86 @@ def test_data_cannot_close_its_own_wrapper_tag() -> None:
 def test_a_missing_value_is_an_error_not_an_empty_prompt() -> None:
     with pytest.raises(KeyError):
         render_prompt("judge_impact", obligation="x", clause="y")
+
+
+def test_related_wording_does_not_prove_actor_or_cadence():
+    result = _judge(
+        "Brokers shall archive liquidity reports monthly and retain them for two years.",
+        "Analysts shall archive liquidity reports weekly and retain them for two years.",
+    )
+    assert result.impact_type.value == "NO_MATCH"
+    assert "cadence" in result.rationale
+
+
+def test_an_unrelated_later_sentence_does_not_hide_a_changed_deadline() -> None:
+    obligation = "In-person verification shall be completed within 3 days of account opening."
+    clause = (
+        "In-person verification, whether physical or video-based, shall be completed within "
+        "**fifteen (15) calendar days** of account opening. Accounts not verified within this "
+        "window shall be suspended from trading."
+    )
+    judged = _judge(obligation, clause, "A.3")
+    assert judged.impact_type.value == "MODIFIED"
+    result = verify_judgement(judged, obligation, 0, clause, 0)
+    assert result.grounded, result.problem
+
+
+def test_an_exception_anywhere_in_the_clause_leaves_a_deadline_for_review() -> None:
+    obligation = "In-person verification shall be completed within 3 days of account opening."
+    clause = (
+        "In-person verification shall be completed within fifteen (15) calendar days of "
+        "account opening. Except for dormant accounts, no extension applies."
+    )
+    assert _judge(obligation, clause, "A.3").impact_type.value == "NO_MATCH"
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["36\u202fhours", "36\u00a0hours", "36\u2009hours", "36\u2011hour", "36\u2010hour"],
+)
+def test_typographic_spaces_and_hyphens_keep_the_unit(written: str) -> None:
+    """Hosted models and PDFs write these, and the unit must survive the comparison."""
+    assert reported_quantities(f"within {written}") == reported_quantities("within 36 hours")
+    assert reported_quantities(f"within {written}") != reported_quantities("within 36 days")
+
+
+@pytest.mark.parametrize("written", ["36 h", "36h", "36-hr", "36 hrs", "36\u202fh"])
+def test_abbreviated_hours_are_read_as_hours(written: str) -> None:
+    assert reported_quantities(f"within {written}") == reported_quantities("within 36 hours")
+    assert reported_quantities(f"within {written}") != reported_quantities("within 36 days")
+
+
+_EXEMPT = "Planned flushing runs are exempt from this reporting requirement."
+
+
+def _rule_verdict(obligation: str, clause: str) -> dict:
+    from app.ai.deterministic import complete
+
+    prompt = (
+        f"<obligation>\n{obligation}\n</obligation>\n"
+        f'<policy_clause number="2">\n{clause}\n</policy_clause>'
+    )
+    return json.loads(complete(prompt))
+
+
+def test_an_exception_sentence_does_not_hide_a_changed_figure() -> None:
+    duty = "Plant leads shall report a discharge alarm to the river warden within {} hours."
+    verdict = _rule_verdict(
+        f"{duty.format(2)} {_EXEMPT}", f"2. Alarm reporting\n{duty.format(6)} {_EXEMPT}"
+    )
+    assert verdict["impact_type"] == "MODIFIED"
+    assert "2 hours" in verdict["rationale"] and "6 hours" in verdict["rationale"]
+    wrapped = _rule_verdict(duty.format("2").replace(" hours", "\nhours"), duty.format(6))
+    assert "states 2 hours while" in wrapped["rationale"]
+
+
+def test_a_heading_does_not_hide_identical_wording() -> None:
+    duty = "Plant leads shall submit a repair plan within 7 calendar days after a written notice."
+    verdict = _rule_verdict(duty, f"2. Repair plans\n{duty}")
+    assert verdict["impact_type"] == "ALREADY_COVERED"
+
+
+def test_identical_duties_with_different_exceptions_are_left_to_the_analyst() -> None:
+    duty = "Plant leads shall report a discharge alarm to the river warden within 2 hours."
+    verdict = _rule_verdict(f"{duty} {_EXEMPT}", duty)
+    assert verdict["impact_type"] == "NO_MATCH"

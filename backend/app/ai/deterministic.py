@@ -8,9 +8,8 @@ exists so the synthetic demo and the end-to-end tests are reproducible,
 offline, and free.
 
 It is not a language model and makes no claim to judge regulation well. Its
-verdicts come from a few transparent rules over the obligation and clause
-text (term overlap, stated time limits, prohibition versus permission), and
-its "confidence" is the term-overlap ratio. Runs it produces are recorded with
+verdicts use exact wording, stated time limits, and prohibition versus permission.
+Term overlap only selects passages for review. Runs it produces are recorded with
 provider ``deterministic`` and model ``regdelta-rules-v1``, and the UI labels
 them as rule-based.
 
@@ -26,6 +25,7 @@ import re
 from dataclasses import dataclass
 
 from app.ai.extraction.rules import extract_obligations_by_rule
+from app.ai.verification.claims import CLAUSE_TITLE, direction
 
 # Tag pairs the prompt templates wrap their data in.
 _TAGGED = {
@@ -60,7 +60,16 @@ _PROHIBITION = re.compile(
 _PERMISSION = re.compile(r"\bmay\b(?!\s+not)|\bpermitted\b|\bis\s+allowed\b", re.I)
 
 _NO_MATCH_BELOW = 0.25
-_COVERED_FROM = 0.5
+# An exception can sit in any sentence of a clause. A trigger or cadence word
+# matters only in the sentence being compared.
+_EXCEPTION = re.compile(r"\b(?:unless|except|excluding|only if|provided that)\b", re.I)
+_CONDITION = re.compile(
+    r"\b(?:unless|except|excluding|only if|provided that|when|whenever|"
+    r"from|after|before|weekly|monthly|daily|quarterly|annually)\b",
+    re.I,
+)
+# A whole sentence that excuses something: compared on its own, apart from the duty.
+_EXEMPTION = re.compile(r"\b(?:exempt(?:ed)?|do(?:es)? not apply|(?:is|are) not required)\b", re.I)
 _MAX_QUOTE = 240
 
 
@@ -94,6 +103,7 @@ def _judge(prompt: str) -> dict[str, object]:
     if clause_match is None:
         raise DeterministicTaskError("judge prompt has no policy clause")
     clause_number, clause = clause_match.group(1), clause_match.group(2)
+    clause = CLAUSE_TITLE.sub("", clause)
 
     obligation_terms = _terms(obligation)
     clause_terms = _terms(clause)
@@ -108,15 +118,45 @@ def _judge(prompt: str) -> dict[str, object]:
             overlap,
             circular_quote,
             "",
-            f"Clause {clause_number} shares too few terms with the obligation "
-            f"({_percent(overlap)} of its content words) to address the same requirement.",
+            f"Clause {clause_number} shares few words with the obligation "
+            f"({_percent(overlap)} of its content words), so the rules could not establish "
+            "coverage. A differently worded clause may still cover this duty; review it.",
         )
 
-    ob_quantity = _quantity(obligation)
-    clause_quantity = _quantity(clause)
-    if ob_quantity and clause_quantity and ob_quantity[0] == clause_quantity[0]:
+    duty, excused = _set_aside(obligation)
+    body, clause_excused = _set_aside(clause)
+    comparison = re.compile(r"[\w%+−-]+")
+    same_exceptions = comparison.findall(excused.casefold()) == comparison.findall(
+        clause_excused.casefold()
+    )
+    ob_quantity = _quantity(duty)
+    clause_quantity = _quantity(body)
+    if (
+        ob_quantity
+        and clause_quantity
+        and ob_quantity[0] == clause_quantity[0]
+        and overlap >= 0.5
+        and not _CONDITION.search(duty)
+        and not _CONDITION.search(_sentence_around(body, clause_quantity[2]))
+        and not _EXCEPTION.search(body)
+    ):
         unit, ob_value, ob_text = ob_quantity
         _, clause_value, clause_text = clause_quantity
+        # A figure can wrap across a line in the source PDF.
+        stated, current = " ".join(ob_text.split()), " ".join(clause_text.split())
+        found = direction(_sentence_around(duty, ob_text), _sentence_around(body, clause_text))
+        if unit == "T+ settlement days":
+            found = "weaker" if clause_value > ob_value else "stricter"
+        if ob_value != clause_value and found != "weaker":
+            goes = "goes further than" if found == "stricter" else "cannot be ranked against"
+            return _verdict(
+                "NO_MATCH",
+                overlap,
+                circular_quote,
+                "",
+                f"Clause {clause_number} states {current}, which {goes} the obligation's "
+                f"{stated}. Confirm its scope and exceptions before recording coverage.",
+            )
         if ob_value != clause_value:
             return _verdict(
                 "MODIFIED",
@@ -124,13 +164,19 @@ def _judge(prompt: str) -> dict[str, object]:
                 _sentence_around(obligation, ob_text),
                 _sentence_around(clause, clause_text),
                 f"Both texts set a limit in {unit}, but the obligation states "
-                f"{ob_text.strip()} while clause {clause_number} states "
-                f"{clause_text.strip()}; the clause needs its figure updated.",
+                f"{stated} while clause {clause_number} states "
+                f"{current}. Confirm that both apply to the same actor and trigger "
+                "before changing the clause."
+                + ("" if same_exceptions else " The two texts also differ in what they excuse."),
             )
 
     ob_prohibits = bool(_PROHIBITION.search(obligation))
     clause_prohibits = bool(_PROHIBITION.search(best.text))
-    if ob_prohibits != clause_prohibits and overlap >= 0.4:
+    if (
+        ob_prohibits != clause_prohibits
+        and overlap >= 0.8
+        and not (_CONDITION.search(obligation) or _CONDITION.search(clause))
+    ):
         permissive = obligation if not ob_prohibits else best.text
         if _PERMISSION.search(permissive):
             return _verdict(
@@ -143,23 +189,27 @@ def _judge(prompt: str) -> dict[str, object]:
                 f"{clause_number} {'allows' if ob_prohibits else 'forbids'}.",
             )
 
-    if overlap >= _COVERED_FROM:
+    if (
+        comparison.findall(duty.casefold()) == comparison.findall(body.casefold())
+        and same_exceptions
+        and len(_sentences(body)) == 1
+    ):
         return _verdict(
             "ALREADY_COVERED",
             overlap,
             circular_quote,
             best.text,
-            f"Clause {clause_number} addresses the same requirement "
-            f"({_percent(overlap)} of the obligation's content words recur in it) and "
-            "states no conflicting figure.",
+            f"Clause {clause_number} repeats the obligation. Check applicable definitions "
+            "and exceptions in the wider policy.",
         )
     return _verdict(
-        "NEW_REQUIREMENT",
+        "NO_MATCH",
         overlap,
         circular_quote,
-        best.text,
-        f"Clause {clause_number} covers related ground but does not state this "
-        "requirement; only part of the obligation's wording recurs in it.",
+        "",
+        f"Clause {clause_number} contains related wording. Confirm who performs the control, "
+        "when it applies, the required cadence or limit, and any exceptions "
+        "before judging coverage.",
     )
 
 
@@ -189,8 +239,12 @@ def _memo(prompt: str) -> str:
         clause = finding.get("clause") or "no clause"
         by_impact.setdefault(str(finding.get("impact")), []).append(str(clause))
     # A located quote shows the text exists in its source, not that the
-    # judgement is right; the summary says only what was checked.
-    located = sum(1 for f in findings if f.get("quotes") == "located")
+    # judgement is right; the summary says only what was checked. A row marked no
+    # match may still quote a clause, so it is counted by its label.
+    unmatched = len(by_impact.get("NO_MATCH", []))
+    located = sum(
+        1 for f in findings if f.get("quotes") == "located" and f.get("impact") != "NO_MATCH"
+    )
 
     def listed(impact: str) -> str:
         clauses = sorted(set(by_impact.get(impact, [])))
@@ -199,13 +253,13 @@ def _memo(prompt: str) -> str:
     lines = [
         "Generated by the deterministic demo provider (rule-based, not a language model).",
         "",
-        f"Summary: {len(findings)} finding(s) for {number}: {located} whose quotations were "
-        f"found in their sources, {len(findings) - located} with no clause to compare.",
+        f"Summary: {len(findings)} finding(s) for {number}: {located} compared with a quoted "
+        f"policy clause, {unmatched} where the rules established no covering clause.",
         "",
         f"What needs to change — conflicts: {listed('CONFLICT')}; "
         f"modifications: {listed('MODIFIED')}.",
         f"Gaps — new requirements against: {listed('NEW_REQUIREMENT')}; "
-        f"obligations with no matching clause: {len(by_impact.get('NO_MATCH', []))}.",
+        f"evidence gaps to review (not proof that no policy applies): {unmatched}.",
         f"Already covered: {listed('ALREADY_COVERED')}.",
     ]
     return "\n".join(lines)
@@ -286,6 +340,16 @@ def _sentences(text: str) -> list[_Span]:
         start = body_start + match.start() + (len(piece) - len(piece.lstrip()))
         spans.append(_Span(stripped, start))
     return spans
+
+
+def _set_aside(text: str) -> tuple[str, str]:
+    """(the duty, the sentences that only excuse something from it)."""
+    spans = _sentences(text)
+    excused = [span.text for span in spans if _EXEMPTION.search(span.text)]
+    if not excused:
+        return text, ""
+    kept = [span.text for span in spans if span.text not in excused]
+    return " ".join(kept), " ".join(excused)
 
 
 def _best_sentence(text: str, terms: set[str]) -> _Span | None:

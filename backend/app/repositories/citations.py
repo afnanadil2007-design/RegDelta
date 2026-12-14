@@ -26,6 +26,11 @@ class CitationRepository:
         """Remove every citation edge; the graph builder rebuilds from scratch."""
         await self.session.execute(delete(Citation))
 
+    async def delete_from(self, circular_id: int) -> None:
+        await self.session.execute(
+            delete(Citation).where(Citation.citing_circular_id == circular_id)
+        )
+
     async def list_resolved(self, limit: int | None = None) -> list[Citation]:
         """Resolved citations only — the gold-set builder's input."""
         stmt = select(Citation).where(Citation.resolved.is_(True)).order_by(Citation.id)
@@ -73,6 +78,11 @@ class SupersessionRepository:
 
     async def delete_all(self) -> None:
         await self.session.execute(delete(Supersession))
+
+    async def delete_from(self, circular_id: int) -> None:
+        await self.session.execute(
+            delete(Supersession).where(Supersession.superseding_circular_id == circular_id)
+        )
 
     async def list_for_circular(self, circular_id: int) -> list[Supersession]:
         """Both directions, for the amendment chain view."""

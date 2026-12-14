@@ -109,5 +109,5 @@ def test_a_fresh_database_migrates_to_head(scratch_database: URL) -> None:
             text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
         ).scalar_one()
     engine.dispose()
-    assert revision == "0004_evidence_provenance"
-    assert tables == 15  # 14 application tables + alembic_version
+    assert revision == "0009_document_corrections"
+    assert tables == 18  # 17 application tables + alembic_version

@@ -218,7 +218,7 @@ export function PageHeader({
 }) {
   return (
     <header className="flex flex-wrap items-end gap-x-6 gap-y-3">
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-full sm:basis-80">
         <h1 className="font-serif text-2xl font-bold text-ink">{title}</h1>
         {context ? <div className="mt-1 text-base text-ink-soft">{context}</div> : null}
       </div>

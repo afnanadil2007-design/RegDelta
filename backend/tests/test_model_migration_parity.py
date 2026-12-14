@@ -43,8 +43,8 @@ def test_model_sources_are_not_git_ignored() -> None:
     assert not ignored, f"model sources are git-ignored: {ignored}"
 
 
-def test_metadata_registers_the_fourteen_tables() -> None:
-    assert len(Base.metadata.tables) == 14
+def test_metadata_registers_every_migrated_table() -> None:
+    assert len(Base.metadata.tables) == 17
 
 
 @pytest.mark.asyncio

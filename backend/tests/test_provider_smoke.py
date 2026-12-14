@@ -210,17 +210,20 @@ def test_the_test_suites_seeded_database_is_not_a_smoke_target(corpus: SeededCor
     assert isinstance(refused, str) and "that the synthetic seed did not write" in refused
 
 
-def test_an_unrelated_postgres_db_cannot_satisfy_the_smoke_run(
+def test_legacy_smoke_refuses_before_app_start_even_with_paid_opt_in(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], migrated_scratch: str
 ) -> None:
-    """Every precondition but the target holds; the app is never built."""
     _ready_provider(monkeypatch)
     monkeypatch.setenv("POSTGRES_DB", migrated_scratch)
     monkeypatch.setattr("app.main.create_app", _never_called)
     assert provider_smoke.main([]) == EXIT["REFUSED"]
     out = capsys.readouterr().out
-    assert f"/{migrated_scratch} holds no synthetic circular" in out
+    assert "Unscoped hosted calls are disabled" in out
     assert FAKE_KEY not in out
+    summary = provider_smoke.preflight(_target(migrated_scratch), 12)
+    assert (
+        isinstance(summary, str) and f"/{migrated_scratch} holds no synthetic circular" in summary
+    )
 
 
 def _never_called(*_: object, **__: object) -> None:
@@ -530,7 +533,8 @@ def test_the_app_reports_its_call_count_even_when_logging_is_quieter() -> None:
 class RecordingClient:
     entered = exited = False
 
-    def __init__(self, app: object) -> None:
+    def __init__(self, app: object, *, base_url: str) -> None:
+        assert base_url == "http://127.0.0.1"
         self.app = app
 
     def __enter__(self) -> RecordingClient:

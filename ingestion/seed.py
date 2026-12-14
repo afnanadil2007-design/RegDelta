@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Seed the demo database.")
     parser.add_argument("--count", type=int, default=300, help="synthetic circulars to generate")
     parser.add_argument("--skip-corpus", action="store_true", help="reuse the PDFs on disk")
+    parser.add_argument(
+        "--skip-gold", action="store_true", help="leave evaluation datasets unchanged"
+    )
     args = parser.parse_args(argv)
 
     get_settings()
@@ -109,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
 
     _run_module("ingestion.embed")
     _run_module("ingestion.extract_obligations", "--mode", "rules")
-    _run_module("evaluation.build_gold_set")
+    if not args.skip_gold:
+        _run_module("evaluation.build_gold_set")
 
     print(
         "\nSeed complete. Next:\n  make dev-api      (terminal 1)\n  make dev-web      (terminal 2)"

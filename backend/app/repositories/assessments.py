@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,9 @@ from app.db.models.enums import (
     QuoteStatus,
 )
 from app.db.models.policy import PolicyClause
+
+if TYPE_CHECKING:
+    from app.ai.graph.state import FindingDraft
 
 _ACTIVE = (AssessmentStatus.PENDING, AssessmentStatus.RUNNING)
 
@@ -36,6 +40,7 @@ class FindingContext:
     clause_heading: str | None
     clause_text: str | None
     clause_char_start: int | None
+    policy_pack_id: int | None = None
 
 
 @dataclass
@@ -75,28 +80,27 @@ class AssessmentRepository:
     async def count(self) -> int:
         return int((await self.session.execute(select(func.count(Assessment.id)))).scalar_one())
 
-    async def lock_launch(self, circular_id: int, policy_pack_id: int) -> None:
-        """Serialise launches for one (circular, pack) until the transaction ends.
-
-        Two near-simultaneous POSTs (a double click) would otherwise both see
-        no active run and both start one.
-        """
+    async def lock_launch(self, circular_id: int) -> None:
+        """Serialize the active scope check and launch for one circular."""
         await self.session.execute(
-            text("SELECT pg_advisory_xact_lock(:circular, :pack)"),
-            {"circular": circular_id, "pack": policy_pack_id},
+            text("SELECT pg_advisory_xact_lock(:circular, 0)"),
+            {"circular": circular_id},
         )
 
     async def find_active(
-        self, circular_id: int, policy_pack_id: int, as_of: date | None
+        self, circular_id: int, policy_pack_ids: tuple[int, ...], as_of: date | None
     ) -> Assessment | None:
-        """A PENDING or RUNNING run with the same inputs, if one exists."""
+        """Match the selected versions independently of the primary pack."""
         stmt = select(Assessment).where(
             Assessment.circular_id == circular_id,
-            Assessment.policy_pack_id == policy_pack_id,
-            Assessment.as_of_date.is_not_distinct_from(as_of),
+            Assessment.as_of_date.is_not_distinct_from(as_of) | Assessment.as_of_date.is_(None),
             Assessment.status.in_(_ACTIVE),
         )
-        return (await self.session.execute(stmt.limit(1))).scalar_one_or_none()
+        for row in await self.session.scalars(stmt):
+            stored_ids = (row.analysis or {}).get("policy_pack_ids") or [row.policy_pack_id]
+            if tuple(sorted(stored_ids)) == policy_pack_ids:
+                return row
+        return None
 
     async def set_status(self, assessment_id: int, status: AssessmentStatus) -> None:
         assessment = await self.session.get(Assessment, assessment_id)
@@ -157,6 +161,30 @@ class FindingRepository:
         await self.session.flush()
         return findings
 
+    async def add_drafts(self, assessment_id: int, drafts: list[FindingDraft]) -> None:
+        await self.add_all(
+            [
+                Finding(
+                    assessment_id=assessment_id,
+                    obligation_id=draft["obligation_id"],
+                    policy_clause_id=draft["policy_clause_id"],
+                    impact_type=ImpactType(draft["impact_type"]),
+                    rationale=draft["rationale"],
+                    confidence=draft["confidence"],
+                    circular_span_start=draft["circular_span_start"],
+                    circular_span_end=draft["circular_span_end"],
+                    clause_span_start=draft["clause_span_start"],
+                    clause_span_end=draft["clause_span_end"],
+                    quote_status=QuoteStatus(draft["quote_status"]),
+                    verification_note=draft["verification_note"],
+                    unlocated_quote=draft["unlocated_quote"],
+                    verification_attempts=draft["verification_attempts"],
+                    analysis=draft.get("analysis"),
+                )
+                for draft in drafts
+            ]
+        )
+
     async def get(self, finding_id: int) -> Finding | None:
         return await self.session.get(Finding, finding_id)
 
@@ -181,6 +209,7 @@ class FindingRepository:
                 PolicyClause.heading,
                 PolicyClause.text,
                 PolicyClause.char_start,
+                PolicyClause.policy_pack_id,
             )
             .join(Obligation, Obligation.id == Finding.obligation_id)
             .outerjoin(PolicyClause, PolicyClause.id == Finding.policy_clause_id)
@@ -199,6 +228,7 @@ class FindingRepository:
                 clause_heading=row[6],
                 clause_text=row[7],
                 clause_char_start=row[8],
+                policy_pack_id=row[9],
             )
             for row in rows
         ]

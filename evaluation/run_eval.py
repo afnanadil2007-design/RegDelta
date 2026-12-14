@@ -127,7 +127,9 @@ async def run_query(
         session,
         query.query,
         mode=mode,
-        filters=SearchFilters(),
+        # Relevance is measured over everything indexed: the gold queries cite older
+        # circulars, some since superseded, which a dated search rightly leaves out.
+        filters=SearchFilters(include_out_of_force=True),
         top_k=_FETCH,
         apply_threshold=False,
     )

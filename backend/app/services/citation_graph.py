@@ -18,16 +18,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.extraction.citations import (
-    detect_supersession,
     find_dated_references,
     find_references,
     normalise_reference,
+    reference_relationship,
+    reference_statement,
+    relationship_effective_date,
 )
 from app.core.logging import get_logger
-from app.db.models.corpus import Citation, Paragraph, Supersession
+from app.db.models.corpus import Circular, Citation, Paragraph, Supersession
 from app.db.models.enums import ResolutionMethod, SupersessionType
 from app.repositories.circulars import CircularRepository, ParagraphRepository
 from app.repositories.citations import CitationRepository, SupersessionRepository
@@ -53,28 +56,32 @@ class GraphReport:
         return self.citations_resolved / self.citations_found if self.citations_found else 0.0
 
 
-async def _build_lookup(session: AsyncSession) -> tuple[dict[str, int], dict[str, list[int]]]:
+async def source_lookup(
+    session: AsyncSession,
+) -> tuple[dict[str, int | None], dict[str, list[int]]]:
     """Normalised-number → circular id, and ISO issue date → circular ids."""
-    circulars = await CircularRepository(session).list_circulars(limit=100_000)
-    by_number: dict[str, int] = {}
+    rows = await session.execute(select(Circular.circular_number, Circular.id, Circular.issue_date))
+    by_number: dict[str, int | None] = {}
     by_date: dict[str, list[int]] = {}
-    for circular in circulars:
-        by_number[normalise_reference(circular.circular_number)] = circular.id
-        if circular.issue_date:
-            by_date.setdefault(circular.issue_date.isoformat(), []).append(circular.id)
+    for number, circular_id, issue_date in rows:
+        key = normalise_reference(number)
+        by_number[key] = None if key in by_number else circular_id
+        if issue_date:
+            by_date.setdefault(issue_date.isoformat(), []).append(circular_id)
     return by_number, by_date
 
 
 def _resolve(
     normalised: str,
     paragraph_text: str,
-    by_number: dict[str, int],
+    by_number: dict[str, int | None],
     by_date: dict[str, list[int]],
 ) -> tuple[int | None, ResolutionMethod]:
     """Bind one reference to a circular id, or report why it could not bind."""
-    target = by_number.get(normalised)
-    if target is not None:
-        return target, ResolutionMethod.REGEX
+    if normalised in by_number:
+        target = by_number[normalised]
+        method = ResolutionMethod.REGEX if target is not None else ResolutionMethod.UNRESOLVED
+        return target, method
 
     # Date-qualified fallback: unambiguous only when one circular carries the date.
     for dated in find_dated_references(paragraph_text):
@@ -90,9 +97,13 @@ def _resolve(
 async def build_graph_for_circular(
     session: AsyncSession,
     circular_id: int,
-    by_number: dict[str, int],
+    by_number: dict[str, int | None],
     by_date: dict[str, list[int]],
     report: GraphReport,
+    *,
+    own_number: str | None = None,
+    issue_date: date | None = None,
+    pinned: dict[tuple[int, int], int] | None = None,
 ) -> None:
     """Extract citations and supersession edges from one circular's paragraphs."""
     paragraphs: list[Paragraph] = await ParagraphRepository(session).list_for_circular(circular_id)
@@ -104,10 +115,14 @@ async def build_graph_for_circular(
         if not refs:
             continue
 
-        cue = detect_supersession(paragraph.text)
-
         for ref in refs:
-            target, method = _resolve(ref.normalised, paragraph.text, by_number, by_date)
+            historical = pinned.get((paragraph.id, ref.char_start)) if pinned else None
+            if historical is not None:
+                target, method = historical, ResolutionMethod.REGEX
+            elif ref.normalised == own_number:
+                continue
+            else:
+                target, method = _resolve(ref.normalised, paragraph.text, by_number, by_date)
             if target == circular_id:
                 continue  # the document's own number in its header
 
@@ -131,9 +146,17 @@ async def build_graph_for_circular(
                 )
             )
 
+            statement = reference_statement(paragraph.text, ref.char_start - paragraph.char_start)
+            cue = reference_relationship(statement)
             if cue is not None:
+                relation_resolved = resolved and method is ResolutionMethod.REGEX
+                effective_date, effective_date_source = (
+                    relationship_effective_date(statement, issue_date, own_number)
+                    if relation_resolved
+                    else (None, None)
+                )
                 report.supersessions_found += 1
-                report.supersessions_resolved += int(resolved)
+                report.supersessions_resolved += int(relation_resolved)
                 supersessions.append(
                     Supersession(
                         superseding_circular_id=circular_id,
@@ -141,10 +164,9 @@ async def build_graph_for_circular(
                         raw_reference=ref.raw,
                         evidence_paragraph_id=paragraph.id,
                         supersession_type=SupersessionType(cue),
-                        # Effective from the superseding circular's own issue
-                        # date; set by the caller which knows that date.
-                        effective_date=None,
-                        resolved=resolved,
+                        effective_date=effective_date,
+                        effective_date_source=effective_date_source,
+                        resolved=relation_resolved,
                     )
                 )
 
@@ -161,16 +183,43 @@ async def build_graph(session: AsyncSession) -> GraphReport:
     transaction, so running it twice yields the same graph rather than
     duplicate edges.
     """
+    await CircularRepository(session).lock_corpus_writes()
+    by_number, by_date = await source_lookup(session)
+    ambiguous = [number for number, circular_id in by_number.items() if circular_id is None]
+    pinned: dict[tuple[int, int], int] = {}
+    if ambiguous:
+        historical = await session.execute(
+            select(
+                Citation.citing_paragraph_id, Citation.char_start, Citation.cited_circular_id
+            ).where(
+                Citation.normalised_reference.in_(ambiguous),
+                Citation.resolved.is_(True),
+                Citation.resolution_method == ResolutionMethod.REGEX,
+            )
+        )
+        pinned = {
+            (paragraph_id, offset): target
+            for paragraph_id, offset, target in historical
+            if offset is not None and target is not None
+        }
     await CitationRepository(session).delete_all()
     await SupersessionRepository(session).delete_all()
-    by_number, by_date = await _build_lookup(session)
     report = GraphReport()
 
-    circulars = await CircularRepository(session).list_circulars(limit=100_000)
+    circulars = await CircularRepository(session).list_circulars(
+        limit=100_000, include_archived=True
+    )
     for circular in circulars:
-        await build_graph_for_circular(session, circular.id, by_number, by_date, report)
-        # A supersession takes effect when the superseding circular issues.
-        await _stamp_effective_dates(session, circular.id, circular.issue_date)
+        await build_graph_for_circular(
+            session,
+            circular.id,
+            by_number,
+            by_date,
+            report,
+            own_number=normalise_reference(circular.circular_number),
+            issue_date=circular.issue_date,
+            pinned=pinned,
+        )
 
     await session.commit()
     log.info(
@@ -184,16 +233,3 @@ async def build_graph(session: AsyncSession) -> GraphReport:
         },
     )
     return report
-
-
-async def _stamp_effective_dates(
-    session: AsyncSession, circular_id: int, issue_date: date | None
-) -> None:
-    """Give each new supersession edge the superseding circular's issue date."""
-    if issue_date is None:
-        return
-    edges = await SupersessionRepository(session).list_for_circular(circular_id)
-    for edge in edges:
-        if edge.superseding_circular_id == circular_id and edge.effective_date is None:
-            edge.effective_date = issue_date
-    await session.flush()

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiRequestError } from "@/api/client";
+import { DocumentNav, UploadLink } from "@/components/DocumentNav";
 import { Ident, PageHeader, SyntheticTag } from "@/components/lexicon";
 import { Pager } from "@/components/Pager";
 import { Button, Field, Input, Select } from "@/components/ui/controls";
@@ -19,6 +20,7 @@ function NumberCell({ circular }: { circular: CircularSummary }) {
   return (
     <Link to={`/circulars/${circular.id}`} className="font-semibold text-ink">
       <Ident value={circular.circular_number} />
+      {(circular.source_version ?? 1) > 1 && <span className="ml-2 text-xs">v{circular.source_version}</span>}
     </Link>
   );
 }
@@ -81,13 +83,10 @@ export default function Circulars() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Circulars"
-        context={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            Every ingested circular, newest first.
-            <SyntheticTag>Synthetic corpus</SyntheticTag>
-          </span>
-        }
+        context="Review circulars by issue date, source and extracted obligations."
+        actions={<UploadLink />}
       />
+      <DocumentNav active="circulars" />
 
       <form
         role="search"
@@ -186,7 +185,7 @@ export default function Circulars() {
           >
             {filtered
               ? "Try part of the number (such as 2024/306), a single word of the title, or a wider date range."
-              : "Build the demo database with make seed (it generates and ingests the synthetic corpus), then reload this page."}
+              : "Upload a circular PDF to review its text and prepare it for assessment."}
           </EmptyState>
         ) : null}
         {data && data.total > 0 ? (
@@ -211,7 +210,14 @@ export default function Circulars() {
                     <Td className="w-[30%]">
                       <NumberCell circular={circular} />
                     </Td>
-                    <Td>{circular.title}</Td>
+                    <Td>
+                      {circular.title}
+                      {circular.is_synthetic && (
+                        <span className="mt-1 block">
+                          <SyntheticTag />
+                        </span>
+                      )}
+                    </Td>
                     <Td>{circular.department ?? "—"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(circular.issue_date)}</Td>
                     <Td align="right">{formatInteger(circular.obligation_count)}</Td>
@@ -224,6 +230,11 @@ export default function Circulars() {
                 <li key={circular.id} className="flex flex-col gap-0.5 border-b border-rule py-3 first:pt-0">
                   <NumberCell circular={circular} />
                   <span>{circular.title}</span>
+                  {circular.is_synthetic && (
+                    <span className="self-start">
+                      <SyntheticTag />
+                    </span>
+                  )}
                   <span className="text-sm text-ink-soft">
                     {circular.department ?? "No department"} · {formatDate(circular.issue_date)} ·{" "}
                     {plural(circular.obligation_count, "obligation")}

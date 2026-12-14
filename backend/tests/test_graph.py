@@ -17,14 +17,30 @@ from app.ai.graph.build import GRAPH_VERSION, build_graph
 from app.ai.graph.nodes import (
     GraphContext,
     RankedClause,
+    _consolidate_rule_drafts,
     _no_candidate_draft,
     fan_out,
     judge_and_verify,
+    with_policy_context,
 )
-from app.ai.graph.state import AssessmentState, ObligationTask, impact_of
+from app.ai.graph.state import AssessmentState, FindingDraft, ObligationTask, impact_of
 from app.ai.graph.tracing import StepRecord
 from app.core.config import Settings
 from app.db.models.enums import ImpactType, QuoteStatus
+
+
+def test_policy_context_uses_original_neighbours_in_same_pack_and_section() -> None:
+    anchor = RankedClause(11, "A.2", "Disclose the general terms.", 50, 0.9, 4, 1, "A")
+    before = RankedClause(10, "A.1", "Definitions apply here.", 0, 0.1, 4, 0, "A")
+    after = RankedClause(12, "A.3", "Except for wholesale clients.", 80, 0.1, 4, 2, "A")
+    other_section = RankedClause(13, "B.1", "Separate controls.", 150, 0.8, 4, 2, "B")
+    other_pack = RankedClause(2, "A.3", "Unrelated.", 0, 0.8, 5, 2, "A")
+    ranked = [anchor, other_section, other_pack, after, before]
+
+    assert with_policy_context(ranked, [anchor]) == [anchor, before, after]
+    assert with_policy_context(ranked, [anchor, after]) == [anchor, after, before]
+    assert with_policy_context(ranked, []) == []
+
 
 # --- fakes ------------------------------------------------------------------
 
@@ -108,6 +124,30 @@ CLAUSE = RankedClause(
 )
 
 
+def test_rule_consolidation_keeps_review_and_all_exact_evidence() -> None:
+    first: FindingDraft = _no_candidate_draft(TASK, [CLAUSE], 0.35)
+    first.update(
+        policy_clause_id=CLAUSE.id,
+        clause_number=CLAUSE.clause_number,
+        impact_type=ImpactType.ALREADY_COVERED.value,
+        quote_status=QuoteStatus.VERIFIED.value,
+        confidence=0.9,
+    )
+    exception = RankedClause(4, "C.4", "The preceding rule excludes tests.", 620, 0.4, 2)
+    second = first.copy()
+    second.update(policy_clause_id=exception.id, impact_type=ImpactType.CONFLICT.value)
+    result = _consolidate_rule_drafts([first, second], [CLAUSE, exception])
+    assert result["impact_type"] == ImpactType.NO_MATCH.value
+    assert "analyst review" in result["rationale"]
+    assert result["confidence"] is None
+    assert result["analysis"]["policy_evidence"][-1] == {
+        "clause_id": exception.id,
+        "policy_pack_id": exception.policy_pack_id,
+        "start": exception.char_start,
+        "end": exception.char_start + len(exception.text),
+    }
+
+
 # --- state and topology ------------------------------------------------------
 
 
@@ -131,7 +171,7 @@ def test_graph_has_the_specified_nodes() -> None:
 
 
 def test_graph_version_is_recorded() -> None:
-    assert GRAPH_VERSION == "v3"
+    assert GRAPH_VERSION == "v5"
 
 
 def test_fan_out_emits_one_send_per_obligation() -> None:

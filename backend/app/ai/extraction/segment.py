@@ -26,11 +26,14 @@ _SEPARATOR = "\n\n"
 
 # Numbered paragraph starts seen in SEBI circulars: "1.", "2.1", "3.4.2",
 # "(a)", "(iv)". Anchored to line start.
+# A figure can open a wrapped line ("within / 24 hours", "fifteen / (15) days"). A marker
+# without a full stop must therefore be followed by a capital, and "(15)" not by a unit.
 _NUMBERED_START = re.compile(
     r"^\s*(?:"
-    r"\d+(?:\.\d+)*\.?"  # 1.  2.1  3.4.2
+    r"\d+(?:\.\d+)*\."  # 1.  2.1.
+    r"|\d+(?:\.\d+)*(?=\s+[A-Z(\"“])"  # 2.1 Scope
     r"|\([a-z]{1,3}\)"  # (a) (iv)
-    r"|\([0-9]{1,2}\)"  # (1)
+    r"|\([0-9]{1,2}\)(?!\s*(?:business|calendar|working|hour|day|week|month|year|percent))"  # (1)
     r")\s+\S"
 )
 

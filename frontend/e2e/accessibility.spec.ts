@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import { api, circularByNumber, PINNED_CIRCULAR } from "./helpers";
+import { api } from "./helpers";
 
 /**
  * An automated WCAG 2.2 A/AA scan of every route. It supplements, and does
@@ -19,16 +19,19 @@ async function scan(page: import("@playwright/test").Page) {
   expect(summary, summary.join("\n")).toEqual([]);
 }
 
-/** The completed run of the pinned circular that the workflow test leaves behind. */
-async function completedRun(page: import("@playwright/test").Page): Promise<string> {
-  const circular = await circularByNumber(page.request, PINNED_CIRCULAR);
-  const runs = await api<{ items: { run_id: string; status: string; circular_id: number }[] }>(
-    page.request,
-    "/assessments?limit=50",
-  );
-  const run = runs.items.find((r) => r.status === "COMPLETED" && r.circular_id === circular.id);
-  expect(run, "the workflow test leaves a completed run").toBeTruthy();
-  return (run as { run_id: string }).run_id;
+interface AssessmentFixture {
+  run_id: string;
+  status: string;
+  circular_id: number;
+  counts: { quote_verified: number };
+}
+
+/** Use a persisted assessment with located evidence from the active test corpus. */
+async function completedRun(page: import("@playwright/test").Page): Promise<AssessmentFixture> {
+  const runs = await api<{ items: AssessmentFixture[] }>(page.request, "/assessments?limit=50");
+  const run = runs.items.find((r) => r.status === "COMPLETED" && r.counts.quote_verified > 0);
+  expect(run, "the test database contains a completed assessment with located quotes").toBeDefined();
+  return run!;
 }
 
 test("overview, circulars, search, assessments, point in time, evaluation and 404 have no axe violations", async ({
@@ -51,12 +54,12 @@ test("overview, circulars, search, assessments, point in time, evaluation and 40
 });
 
 test("circular detail and the assessment workspace have no axe violations", async ({ page }) => {
-  const circular = await circularByNumber(page.request, PINNED_CIRCULAR);
-  await page.goto(`/circulars/${circular.id}`);
+  const run = await completedRun(page);
+  await page.goto(`/circulars/${run.circular_id}`);
   await expect(page.getByRole("region", { name: "Obligations" })).toBeVisible();
   await scan(page);
 
-  await page.goto(`/assessments/${await completedRun(page)}`);
+  await page.goto(`/assessments/${run.run_id}`);
   await expect(page.locator("mark[data-mark=quote]").first()).toBeVisible();
   await page.getByRole("button", { name: /Show \d+ steps/ }).click();
   // Scan from the top. Where the click leaves the page depends on how long
@@ -68,13 +71,14 @@ test("circular detail and the assessment workspace have no axe violations", asyn
 
 test("the phone layout of the workspace has no axe violations", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/assessments/${await completedRun(page)}`);
+  const run = await completedRun(page);
+  await page.goto(`/assessments/${run.run_id}`);
   await expect(page.getByRole("combobox")).toBeVisible();
   await scan(page);
 });
 
 test("keyboard focus is never hidden under the sticky top bar", async ({ page }) => {
-  const runId = await completedRun(page);
+  const { run_id: runId } = await completedRun(page);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`/assessments/${runId}`);

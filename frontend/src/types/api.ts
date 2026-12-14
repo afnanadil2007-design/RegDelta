@@ -11,7 +11,12 @@ export type AnalystDecision = "PENDING" | "ACCEPTED" | "REJECTED";
 export type AssessmentStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CAPPED";
 export type StepStatus = "RUNNING" | "OK" | "ERROR";
 export type RetrievalMode = "dense" | "lexical" | "hybrid" | "hybrid_rerank";
-export type ScoreKind = "cosine_similarity" | "ts_rank_cd" | "rrf" | "cross_encoder_sigmoid";
+export type ScoreKind =
+  | "cosine_similarity"
+  | "ts_rank_cd"
+  | "rrf"
+  | "cross_encoder_sigmoid"
+  | "exact_circular_number";
 
 export interface ErrorEnvelope {
   error: { code: string; message: string; detail?: unknown };
@@ -32,6 +37,11 @@ export interface CircularSummary {
   is_synthetic: boolean;
   obligation_count: number;
   ingested_at: string;
+  source_version?: number;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  previous_circular_id?: number | null;
+  archived?: boolean;
 }
 
 export interface CircularPage {
@@ -39,6 +49,12 @@ export interface CircularPage {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface CircularApplicability {
+  as_of: string;
+  latest_indexed_issue_date: string | null;
+  reason_by_id: Partial<Record<number, string | null>>;
 }
 
 export interface Paragraph {
@@ -62,6 +78,7 @@ export interface Obligation {
   action: string | null;
   deadline: string | null;
   condition: string | null;
+  retention?: string | null;
   modality: string | null;
   char_start: number;
   char_end: number;
@@ -96,6 +113,7 @@ export interface Supersession {
   supersession_type: "supersedes" | "rescinds" | "amends" | "partial";
   removes_from_force: boolean;
   effective_date: string | null;
+  effective_date_source?: "explicit_date" | "issue_date_from_source" | null;
   resolved: boolean;
   raw_reference: string;
   evidence_paragraph_id: number | null;
@@ -110,6 +128,10 @@ export interface CircularDetail {
   citations: Citation[];
   cited_by: Citation[];
   supersessions: Supersession[];
+  effective_from?: string | null;
+  effective_to?: string | null;
+  archived?: boolean;
+  library_document_id?: string | null;
 }
 
 // --- search ------------------------------------------------------------------
@@ -161,6 +183,18 @@ export interface ProviderInfo {
   deterministic: boolean;
 }
 
+export interface HostedReceipt {
+  provider: "groq" | "cloudflare";
+  model: string;
+  transport: "hosted_http" | "test_transport";
+  outcome: string;
+  upstream_request_id?: string | null;
+  http_status?: number | null;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+  latency_ms?: number | null;
+}
+
 export interface Usage {
   total_tokens: number;
   estimated_cost_usd: number | null;
@@ -187,6 +221,7 @@ export interface AssessmentSummary {
   circular_number: string | null;
   circular_title: string | null;
   policy_pack_id: number;
+  policy_pack_ids?: number[];
   policy_pack_name: string | null;
   policy_pack_version: string | null;
   as_of: string | null;
@@ -200,6 +235,9 @@ export interface AssessmentSummary {
   counts: FindingCounts;
   created_at: string;
   completed_at: string | null;
+  cancel_requested?: boolean;
+  can_resume?: boolean;
+  attempted_providers?: ProviderInfo[];
 }
 
 export interface Finding {
@@ -210,6 +248,7 @@ export interface Finding {
   obligation_char_start: number;
   obligation_char_end: number;
   policy_clause_id: number | null;
+  policy_pack_id?: number | null;
   clause_number: string | null;
   clause_heading: string | null;
   clause_text: string | null;
@@ -228,6 +267,107 @@ export interface Finding {
   verification_attempts: number;
   analyst_decision: AnalystDecision;
   decided_at: string | null;
+  revision?: number;
+  notes?: string | null;
+  proposed_text?: string | null;
+  draft_recommendation?: string | null;
+  target_date?: string | null;
+  source_deadline?: string | null;
+  source_deadline_quote?: string | null;
+  clarification_requested?: boolean;
+  action_assignee?: string | null;
+  action_closed?: boolean;
+  receipts?: HostedReceipt[];
+  prior_regulatory_evidence?: Array<{
+    circular_id: number;
+    number: string;
+    start: number;
+    end: number;
+    text: string;
+  }>;
+  additional_policy_evidence?: Array<{
+    clause_id: number;
+    policy_pack_id?: number | null;
+    historical?: boolean;
+    clause_number: string;
+    policy_name: string;
+    policy_version: string;
+    start: number;
+    end: number;
+    text: string;
+  }>;
+}
+
+export interface ReviewHistory {
+  items: Array<{
+    revision: number;
+    decision: AnalystDecision | null;
+    changed_at: string | null;
+    notes: string | null;
+    proposed_text: string | null;
+    target_date: string | null;
+    clarification_requested: boolean;
+    action_assignee?: string | null;
+    action_closed?: boolean;
+  }>;
+  total: number;
+}
+
+export interface ReviewInput {
+  decision: AnalystDecision;
+  revision?: number;
+  notes?: string | null;
+  proposed_text?: string | null;
+  target_date?: string | null;
+  clarification_requested?: boolean;
+  action_assignee?: string | null;
+  action_closed?: boolean;
+}
+
+export interface ReportRevision {
+  revision: string;
+  status: "DRAFT" | "PARTIAL" | "REVIEWED";
+  created_at?: string;
+  /** False once a decision differs from the one this saved revision pinned. */
+  decisions_current?: boolean;
+}
+
+export type WorkspaceMode = "retrieval" | "auto";
+
+export interface Workspace {
+  scope: "sample" | "private" | "synthetic" | "legacy";
+  mode: WorkspaceMode;
+  ai_available: boolean;
+  reason: string | null;
+  providers?: {
+    provider: string;
+    model: string;
+    status: string;
+    reason: string | null;
+    retry_at?: string | null;
+  }[];
+}
+
+export interface AskResult {
+  mode: WorkspaceMode;
+  status: "evidence" | "answered" | "unavailable" | "insufficient";
+  answer: string | null;
+  citations: SearchHit[];
+  policy_citations?: {
+    clause_id: number;
+    policy_pack_id: number;
+    clause_number: string;
+    title: string;
+    version: string;
+    char_start: number;
+    char_end: number;
+    text: string;
+  }[];
+  reason: string | null;
+  receipts: { provider?: string; model?: string; fallback_reason?: string | null }[];
+  conversation_id?: string | null;
+  as_of?: string;
+  latest_indexed_issue_date?: string | null;
 }
 
 export interface AssessmentDetail extends AssessmentSummary {
@@ -256,6 +396,9 @@ export interface AgentStep {
   attempt: number | null;
   started_at: string;
   finished_at: string | null;
+  receipts?: HostedReceipt[];
+  quota_wait_seconds?: number | null;
+  validation?: "passed" | "incomplete" | null;
 }
 
 // --- policy ------------------------------------------------------------------
@@ -268,6 +411,8 @@ export interface PolicyPack {
   is_synthetic: boolean;
   clause_count: number;
   created_at: string;
+  effective_from?: string | null;
+  effective_to?: string | null;
 }
 
 export interface PolicyClause {
