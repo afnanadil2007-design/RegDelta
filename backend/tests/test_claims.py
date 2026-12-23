@@ -909,3 +909,86 @@ def test_a_tiered_manual_sentence_is_read_for_the_tier_the_duty_names(years, tie
         f"for clients categorised as {tier} risk."
     )
     assert claims.direction(duty, _TIERS) == verdict
+
+
+# --- an actor containing a word that is also a verb -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("actor", "manual_verb"),
+    [("Cold store operators", "test"), ("Trade report officers", "maintain")],
+)
+def test_the_same_actor_is_not_cut_short_at_a_word_that_is_also_a_verb(actor, manual_verb) -> None:
+    fact, _ = claims.compare(
+        f"{actor} shall {manual_verb} each detector log every 30 days.",
+        "",
+        [("1", f"1. {actor} {manual_verb} each detector log every 30 days.")],
+    )
+    assert not any("the manual names" in note for note in fact.notes)
+
+
+def test_a_different_actor_sharing_the_opening_words_is_still_questioned() -> None:
+    fact, _ = claims.compare(
+        "Cold store operators shall test each detector every 30 days.",
+        "",
+        [("1", "1. Cold store contractors test each detector every 30 days.")],
+    )
+    assert any("the manual names" in note for note in fact.notes)
+
+
+def test_a_replaced_answer_quotes_the_duty_that_was_asked_about() -> None:
+    circular = (
+        "X-1",
+        "1. Cold store operators shall test each ammonia leak detector at least once every "
+        "30 days.\n\n2. Cold store operators shall report an ammonia release to the safety "
+        "board within 2 hours of detection.",
+    )
+    policy = [
+        ("Manual", "1", "1. Cold store operators test each ammonia leak detector every 30 days."),
+        (
+            "Manual",
+            "2",
+            "2. Cold store operators report an ammonia release to the safety board within "
+            "6 hours of detection.",
+        ),
+    ]
+    answer, reasons = claims.checked_answer(
+        "The manual already satisfies every requirement, so no change is needed.",
+        "What must cold store operators do about ammonia leak detectors?",
+        [circular],
+        policy,
+    )
+    assert reasons
+    assert "test each ammonia leak detector" in answer
+    assert "report an ammonia release" not in answer
+
+
+def test_the_same_plural_actor_is_recognised_beside_a_different_duty() -> None:
+    fact, _ = claims.compare(
+        "Cold store operators shall retain detector test records for 5 years.",
+        "",
+        [("1", "1. Cold store operators test each detector every 30 days.")],
+    )
+    assert not any("the manual names" in note for note in fact.notes)
+
+
+def test_a_wider_group_than_the_circular_names_is_still_questioned() -> None:
+    fact, _ = claims.compare(
+        "Cold store operators shall retain detector test records for 5 years.",
+        "",
+        [("1", "1. Cold store operators and contractors test each detector every 30 days.")],
+    )
+    assert any("the manual names" in note for note in fact.notes)
+
+
+@pytest.mark.parametrize(
+    "narrowed",
+    ["licensed before 2020", "holding a bulk permit", "under contract", "except hauliers"],
+)
+def test_a_narrower_group_than_the_circular_names_is_still_questioned(narrowed) -> None:
+    fact, _ = claims.compare(
+        "Cold store operators shall retain detector test records for 5 years.",
+        "",
+        [("1", f"1. Cold store operators {narrowed} test each detector every 30 days.")],
+    )
+    assert any("the manual names" in note for note in fact.notes)

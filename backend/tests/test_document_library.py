@@ -350,6 +350,69 @@ async def test_hosted_ask_tells_the_model_which_document_each_excerpt_is_from(
 
 
 @pytest.mark.asyncio
+async def test_an_answer_from_policy_alone_says_it_is_not_the_regulation(
+    documents_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A date before the circular takes effect leaves only the manual to answer from."""
+    client, _ = documents_api
+    monkeypatch.setenv("REGDELTA_WORKSPACE", "synthetic")
+
+    async def publish(kind: str, text: str, **review: str) -> None:
+        draft = (
+            await client.post(
+                f"/api/documents/preview?kind={kind}&synthetic_consent=true",
+                content=_pdf(text),
+                headers={"Content-Type": "application/pdf", "X-Filename": f"{kind}.pdf"},
+            )
+        ).json()
+        done = await client.post(f"/api/documents/{draft['id']}/publish", json=review)
+        assert done.status_code == 200, done.text
+
+    await publish(
+        "policy",
+        "1. Operators report a quartzine release within 6 hours.",
+        title="Fictional desk manual",
+        version="1",
+        effective_from="1999-01-01",
+    )
+    await publish(
+        "circular",
+        "1. Operators shall report a quartzine release within 2 hours.",
+        title="Fictional quartzine circular",
+        circular_number="QZ-FICTIONAL/2000/1",
+        issue_date="2000-01-01",
+        effective_from="2000-03-01",
+    )
+
+    async def allowed() -> bool:
+        return True
+
+    def answer(_gateway, request, **_options):
+        said = workspace.GroundedAnswer(
+            answer="A quartzine release must be reported within 6 hours.",
+            source_ids=[request.evidence[0].source_id],
+        )
+        return AnalysisResult(said)
+
+    configured = [{"provider": "groq", "status": "configured"}]
+    monkeypatch.setattr(LLMGateway, "hosted_status", lambda _gateway, _scope: configured)
+    monkeypatch.setattr(LLMGateway, "complete_hosted", answer)
+    monkeypatch.setattr(workspace, "mode_allows_dispatch", allowed)
+    monkeypatch.setattr(workspace, "request_token_ceiling", lambda _settings, _request: 100)
+    asked = await client.post(
+        "/api/ask",
+        json={"query": "When must a quartzine release be reported?", "as_of": "2000-02-01"},
+    )
+    body = asked.json()
+    assert body["status"] == "answered", asked.text
+    assert body["citations"] == []
+    assert body["answer"].startswith("From your internal policy only, not a regulation")
+    assert "2000-02-01" in body["answer"]
+    assert "outside that date" in body["answer"]
+    assert body["answer"].endswith("A quartzine release must be reported within 6 hours.")
+
+
+@pytest.mark.asyncio
 async def test_circular_revision_cutover_keeps_prior_pinned_text(documents_api) -> None:
     client, sessions = documents_api
     today = date.today()
