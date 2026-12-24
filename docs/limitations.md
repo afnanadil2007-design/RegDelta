@@ -44,6 +44,14 @@
   requirement.
 - Rule-based mode is conservative and often reports a gap where a person would
   see coverage.
+- When a circular and a manual state the same figure in different words ("every
+  30 days" and "at least once every 30 days"), the finding can say that it is not
+  clear which is stricter. A draft sent over MCP may be held for confirmation
+  where AI Auto reports the clause as covered.
+- A hosted Ask answer for a date before a circular takes effect may rest on the
+  internal manual alone. The answer says so, but read which document it cites.
+- Hosted Ask is limited to 7,500 tokens a minute, so a second question asked
+  within seconds can be refused.
 - Large circulars are slow and limited by the free plan's per-minute and daily
   token allowances.
 

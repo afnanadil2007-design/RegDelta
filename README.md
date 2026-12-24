@@ -8,6 +8,15 @@ It runs on your own machine, for one user. All the sample documents are fictiona
 
 The assessment above was submitted over MCP by a scripted test client, then opened in the web app for review. An AI client connected over MCP goes through the same tools and checks.
 
+## Videos
+
+<!-- VIDEO LINKS: replace each "link to be added" below once the edits are published. -->
+
+| Video | Link |
+| --- | --- |
+| Overview, about 2 minutes | _link to be added_ |
+| Architecture and full walkthrough, about 6 minutes | _link to be added_ |
+
 ## What it does
 
 1. **Upload** a circular or a policy manual as a PDF.
@@ -42,6 +51,20 @@ The same workspace can also be used from an AI client through an [MCP server](#u
 Open <http://127.0.0.1:5194>. The first start creates a PostgreSQL container and applies the migrations.
 
 The key is stored outside the repository in your configuration directory, readable only by you, and is passed only to the API process.
+
+### Models
+
+| Model | Used for | Runs | Pinned to |
+| --- | --- | --- | --- |
+| `BAAI/bge-small-en-v1.5` | Embeddings | Locally, on CPU | Commit `5c38ec7c` |
+| `BAAI/bge-reranker-base` | Reranking | Locally, on CPU | Commit `2cfc18c9` |
+| `openai/gpt-oss-120b` | AI Auto and written Ask answers | On Groq, optional | Provider's current version |
+
+`prepare-models` downloads the two local models from Hugging Face, and RegDelta refuses any other repository or commit. Without a Groq key you still have search, retrieval-only Ask, the rule-based comparison, review and reports.
+
+### Database
+
+`start` creates the database for you: a `pgvector/pgvector:pg16` container with its own volume and a generated password, migrated to the current schema with Alembic. Each workspace has its own. [docs/operations.md](docs/operations.md) shows how to back one up.
 
 ### Once it's set up
 
@@ -204,6 +227,26 @@ The labels come from citations the corpus generator wrote, so these numbers comp
 
 The rule-based extractor finds all 132 obligations planted in 30 generated circulars. Its patterns and the generator's templates describe the same sentences, so treat that as a regression test.
 
+## What has been checked
+
+The application code was last qualified on 23 December 2026, at commit `45490bf`.
+
+| Area | How it was checked |
+| --- | --- |
+| Backend, MCP server and frontend | 763 backend tests (1 skipped) and 19 MCP tests passed locally. The backend, frontend, browser and retrieval-gate jobs passed in [CI](https://github.com/afnanadil2007-design/RegDelta/actions/runs/51362751248) |
+| Upload, search, timeline, review and PDF reports | Used by hand in the running app, with fictional documents. The action tracker was viewed, but saving an owner was not tried by hand |
+| AI Auto and hosted Ask on Groq | A few live runs on two fictional document pairs, with the expected findings written down first. One wrong Ask answer was found and fixed |
+| MCP over STDIO | All 14 tools called from a scripted client, and a real session in Claude Code |
+| MCP over HTTP on this computer | Token, origin and scope checks |
+
+These have **not** been qualified:
+
+- Claude on the web through a tunnel, Claude Desktop and ChatGPT as MCP clients.
+- Cloudflare Workers AI as the hosted provider. The code has a profile for it, but it has not been run with a real account.
+- Real regulations or policies, scanned PDFs, large document sets, or more than one user.
+
+Passing tests show that the code does what the tests describe, not that an analysis is correct.
+
 ## Development and tests
 
 For working on the code with auto-reload, use the Make targets. They have their own database settings, read from `.env`:
@@ -227,7 +270,7 @@ make eval        # the full retrieval evaluation; takes hours on a laptop
 
 CI runs all of these except `make eval` on pull requests and pushes to `main`.
 
-On 14 December 2026 these passed locally: 771 backend and MCP tests with 1 skipped, 50 frontend unit tests, and 25 browser tests in Chromium and the same 25 in WebKit. These show the code does what the tests describe, not that the analysis is correct.
+See [What has been checked](#what-has-been-checked) for the latest results.
 
 ## Repository layout
 

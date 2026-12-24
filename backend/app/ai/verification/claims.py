@@ -53,6 +53,11 @@ _EVENTS = frozenset(
     "confirm resolv approv reconcil detect complet occur clos receiv report submit notify "
     "find inform discover".split()
 )
+# Words that widen or narrow the subject they follow.
+_NARROWS = frozenset(
+    """and or of who whose which that in at for with without on under within outside inside
+    from near except excluding other only if when where as""".split()
+)
 _RETAINING = frozenset("retain preserv stor archiv maintain".split())
 _VERBS = frozenset(
     """record report send submit notify retain archiv assign obtain maintain review log file
@@ -557,6 +562,23 @@ def compare(
     unsettled = weaker = stricter = False
     duty_actor = _actor(duty)[0]
     policy_actor, unnamed = _actor(sentence) if sentence else ("", False)
+    # Without "shall", _actor stops at the first word that can be a verb, which cuts
+    # "Cold store operators test" down to "Cold". The circular's whole actor opening the
+    # manual's sentence is the same actor when a verb follows it: after a plural actor
+    # that is any word not joining or narrowing it (no preposition or participle),
+    # otherwise a known verb.
+    duty_verb = re.search(rf"(?:{_MODAL.pattern})\s+(\w+)", duty, _MODAL.flags)
+    named = duty_actor and re.match(
+        rf"(?:\d+[.)]\s*)?(?:(?:the|a|an|all|each|every)\s+)?{re.escape(duty_actor)}\s+(\w+)",
+        sentence,
+        re.I,
+    )
+    own = {_stem(duty_verb[1].lower())} if duty_verb else set()
+    following = named[1].lower() if named else ""
+    narrows = following in _NARROWS or following.endswith(("ed", "ing"))
+    verb = duty_actor.lower().endswith("s") or _stem(following) in _VERBS | _RETAINING | own
+    if named and verb and not narrows:
+        policy_actor, unnamed = duty_actor, False
     if duty_actor and policy_actor and _head(duty_actor) != _head(policy_actor):
         if _head(duty_actor) not in stems(policy_actor):
             unsettled = True
@@ -1075,10 +1097,15 @@ def checked_answer(
     circulars = [(number, CLAUSE_TITLE.sub("", text)) for number, text in circulars]
     policies = [(label, clause, CLAUSE_TITLE.sub("", text)) for label, clause, text in policies]
     used = {period.key for period in periods(answer)}
-    asked = stems(f"{question} {' '.join(text for *_, text in policies)}")
+    questioned = stems(question)
+    asked = questioned | stems(" ".join(text for *_, text in policies))
 
-    def rank(row: tuple[str, str]) -> tuple[bool, int]:
-        return bool(used & {p.key for p in periods(row[1])}), len(stems(row[1]) & asked)
+    def rank(row: tuple[str, str]) -> tuple[bool, int, int]:
+        # The question outranks the manual's words: a long clause about another duty
+        # must not choose which duty gets quoted.
+        words = stems(row[1])
+        figures = bool(used & {p.key for p in periods(row[1])})
+        return figures, len(words & questioned), len(words & asked)
 
     options = [
         (number, sentence)

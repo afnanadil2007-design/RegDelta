@@ -688,6 +688,19 @@ async def _answer(payload: AskInput, session: AsyncSession, cancel: threading.Ev
                             "The model's wording went beyond the cited passages, so the answer "
                             "quotes them instead."
                         )
+                    # A manual's figure must never read as the regulator's, above all on a
+                    # date that leaves the circular out.
+                    if output.policy_citations and not output.citations:
+                        excluded = (
+                            " Circulars outside that date were left out."
+                            if result.excluded_by_temporal_filter
+                            else ""
+                        )
+                        output.answer = (
+                            "From your internal policy only, not a regulation: no circular "
+                            f"passage supports this answer as of {applied_day.isoformat()}."
+                            f"{excluded} {output.answer}"
+                        )
                 elif answer and not answer.source_ids:
                     output.status = "insufficient"
                     output.reason = "The indexed passages do not establish a supported answer."
